@@ -14,6 +14,7 @@ COPY src ./src
 
 RUN npx prisma generate
 RUN npm run build
+RUN echo "=== DIST CONTENTS ===" && find /app/dist -maxdepth 4 -type f -print
 
 # Production runtime stage
 FROM node:22-alpine AS runner
