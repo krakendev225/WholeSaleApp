@@ -5,12 +5,12 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
+import { TenantPrismaService } from '../../prisma/tenant-prisma.service';
 import { CurrentUserPayload } from '../decorators/current-user.decorator';
 
 @Injectable()
 export class ResourceOwnerGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
@@ -28,10 +28,17 @@ export class ResourceOwnerGuard implements CanActivate {
     // For Salesmen: enforce route scoping on customer resources
     const customerId = request.params.customerId || request.params.id;
     if (customerId) {
-      const customer = await this.prisma.customer.findUnique({
-        where: { id: customerId },
-        select: { assignedSalesmanId: true, organizationId: true },
-      });
+      const customer = await this.tenantPrisma.runInTenantContext(
+        user.organizationId,
+        (tx) =>
+          tx.customer.findUnique({
+            where: { id: customerId },
+            select: {
+              assignedSalesmanId: true,
+              organizationId: true,
+            },
+          }),
+      );
 
       if (!customer || customer.organizationId !== user.organizationId) {
         throw new NotFoundException('Customer not found in organization');
