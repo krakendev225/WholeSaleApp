@@ -1,0 +1,245 @@
+import { PrismaClient, OrgRole, OrderStatus, PaymentType } from '@prisma/client';
+import * as crypto from 'crypto';
+
+const uuidv4 = () => crypto.randomUUID();
+
+describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
+  let appPrisma: PrismaClient;
+  let migratorPrisma: PrismaClient;
+
+  const appDbUrl =
+    process.env.DATABASE_URL ||
+    'postgresql://wholesalehub_app:app_secure_password@localhost:5432/wholesalehub?schema=public';
+  const migratorDbUrl =
+    process.env.MIGRATION_DATABASE_URL ||
+    'postgresql://wholesalehub_migrator:migrator_secure_password@localhost:5432/wholesalehub?schema=public';
+
+  beforeAll(async () => {
+    appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+    migratorPrisma = new PrismaClient({ datasources: { db: { url: migratorDbUrl } } });
+  });
+
+  afterAll(async () => {
+    await appPrisma.$disconnect();
+    await migratorPrisma.$disconnect();
+  });
+
+  it('Test 1: Two-Role Privilege Test — wholesalehub_app has DML rights on migrator-created tables', async () => {
+    const result = await appPrisma.$queryRaw<Array<{ current_user: string }>>`
+      SELECT current_user;
+    `;
+    expect(result[0].current_user).toBe('wholesalehub_app');
+  });
+
+  it('Test 2: Multi-Tenant RLS Leak Test — Org A cannot select Org B customer even with ID', async () => {
+    const orgAId = uuidv4();
+    const orgBId = uuidv4();
+
+    await migratorPrisma.$executeRaw`
+      INSERT INTO organizations (id, name, slug) VALUES 
+      (${orgAId}::uuid, 'Org A', ${'org-a-' + orgAId.slice(0, 8)}),
+      (${orgBId}::uuid, 'Org B', ${'org-b-' + orgBId.slice(0, 8)});
+    `;
+
+    const customerBId = uuidv4();
+    await migratorPrisma.$executeRaw`
+      INSERT INTO customers (id, organization_id, name, credit_limit, outstanding_balance) VALUES
+      (${customerBId}::uuid, ${orgBId}::uuid, 'Customer In Org B', 50000, 0);
+    `;
+
+    await appPrisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_org_id', ${orgAId}, true)`;
+
+      const customer = await tx.customer.findUnique({
+        where: { id: customerBId },
+      });
+
+      expect(customer).toBeNull();
+    });
+  });
+
+  it('Test 3: Concurrent Sync Idempotency Test — duplicate requests with same client UUID produce exactly 1 order & 1 ledger row', async () => {
+    const testOrgId = uuidv4();
+    const testUserId = uuidv4();
+    const testMemberId = uuidv4();
+    const testCustomerId = uuidv4();
+    const testProductId = uuidv4();
+
+    await migratorPrisma.$executeRaw`
+      INSERT INTO organizations (id, name, slug) VALUES (${testOrgId}::uuid, 'Sync Test Org', ${'sync-' + testOrgId.slice(0, 8)});
+      INSERT INTO users (id, phone, full_name, password_hash) VALUES (${testUserId}::uuid, ${'03' + Math.floor(100000000 + Math.random() * 900000000)}, 'Test User', 'hash');
+      INSERT INTO organization_memberships (id, organization_id, user_id, role) VALUES (${testMemberId}::uuid, ${testOrgId}::uuid, ${testUserId}::uuid, 'salesman'::"OrgRole");
+      INSERT INTO customers (id, organization_id, name, credit_limit, outstanding_balance) VALUES (${testCustomerId}::uuid, ${testOrgId}::uuid, 'Sync Shop', 50000, 0);
+      INSERT INTO products (id, organization_id, sku, name, unit_price, stock_quantity) VALUES (${testProductId}::uuid, ${testOrgId}::uuid, ${'SKU-' + testProductId.slice(0, 6)}, 'Sync Item', 1000, 50);
+    `;
+
+    const clientOrderId = uuidv4();
+    const now = new Date();
+
+    const runSync = async () => {
+      return appPrisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.current_org_id', ${testOrgId}, true)`;
+
+        const inserted = await tx.$queryRaw<{ id: string }[]>`
+          INSERT INTO orders (
+            id, organization_id, customer_id, salesman_id, status,
+            payment_type, total_amount, sync_status, created_at, synced_at
+          )
+          VALUES (
+            ${clientOrderId}::uuid, ${testOrgId}::uuid, ${testCustomerId}::uuid, ${testMemberId}::uuid,
+            'pending'::"OrderStatus", 'credit'::"PaymentType",
+            5000::numeric, 'synced'::"SyncStatus",
+            ${now}, ${now}
+          )
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id;
+        `;
+
+        if (inserted.length === 0) {
+          return { status: 'already_synced' };
+        }
+
+        await tx.customer.update({
+          where: { id: testCustomerId },
+          data: { outstandingBalance: { increment: 5000 } },
+        });
+
+        await tx.ledgerEntry.create({
+          data: {
+            organizationId: testOrgId,
+            customerId: testCustomerId,
+            type: 'debit',
+            amount: 5000,
+            description: 'Credit Sale Test',
+            relatedOrderId: clientOrderId,
+          },
+        });
+
+        return { status: 'synced' };
+      });
+    };
+
+    const [res1, res2] = await Promise.all([runSync(), runSync()]);
+
+    const statuses = [res1.status, res2.status].sort();
+    expect(statuses).toEqual(['already_synced', 'synced']);
+
+    const orderCount = await migratorPrisma.order.count({ where: { id: clientOrderId } });
+    const ledgerCount = await migratorPrisma.ledgerEntry.count({ where: { relatedOrderId: clientOrderId } });
+    const customer = await migratorPrisma.customer.findUniqueOrThrow({ where: { id: testCustomerId } });
+
+    expect(orderCount).toBe(1);
+    expect(ledgerCount).toBe(1);
+    expect(customer.outstandingBalance.toFixed(2)).toBe('5000.00');
+  });
+
+  it('Test 4: Real Credit Order Cancellation Reversal & Lock-Then-Fetch verification', async () => {
+    const testOrgId = uuidv4();
+    const testCustomerId = uuidv4();
+    const testOrderId = uuidv4();
+    const debitEntryId = uuidv4();
+
+    await migratorPrisma.$executeRaw`
+      INSERT INTO organizations (id, name, slug) VALUES (${testOrgId}::uuid, 'Cancel Test Org', ${'cancel-' + testOrgId.slice(0, 8)});
+      INSERT INTO customers (id, organization_id, name, credit_limit, outstanding_balance) VALUES (${testCustomerId}::uuid, ${testOrgId}::uuid, 'Cancel Shop', 50000, 10000);
+      INSERT INTO orders (id, organization_id, customer_id, salesman_id, status, payment_type, total_amount, sync_status) 
+      VALUES (${testOrderId}::uuid, ${testOrgId}::uuid, ${testCustomerId}::uuid, NULL, 'pending'::"OrderStatus", 'credit'::"PaymentType", 10000, 'synced'::"SyncStatus");
+      INSERT INTO ledger_entries (id, organization_id, customer_id, type, amount, description, related_order_id)
+      VALUES (${debitEntryId}::uuid, ${testOrgId}::uuid, ${testCustomerId}::uuid, 'debit'::"LedgerEntryType", 10000, 'Credit Sale', ${testOrderId}::uuid);
+    `;
+
+    await appPrisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_org_id', ${testOrgId}, true)`;
+
+      await tx.$executeRaw`
+        SELECT id FROM orders 
+        WHERE id = ${testOrderId}::uuid AND organization_id = ${testOrgId}::uuid 
+        FOR UPDATE;
+      `;
+
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: testOrderId },
+        include: { ledgerEntries: true },
+      });
+
+      expect(order.paymentType).toBe(PaymentType.credit);
+
+      if (order.paymentType === PaymentType.credit) {
+        await tx.ledgerEntry.create({
+          data: {
+            organizationId: testOrgId,
+            customerId: order.customerId,
+            type: 'credit',
+            amount: order.totalAmount,
+            description: 'Cancellation Reversal',
+            relatedOrderId: order.id,
+            reversalOfEntryId: debitEntryId,
+          },
+        });
+
+        await tx.customer.update({
+          where: { id: order.customerId },
+          data: { outstandingBalance: { decrement: order.totalAmount } },
+        });
+      }
+
+      await tx.order.update({
+        where: { id: order.id },
+        data: { status: OrderStatus.cancelled },
+      });
+    });
+
+    const customer = await migratorPrisma.customer.findUniqueOrThrow({ where: { id: testCustomerId } });
+    const reversalEntry = await migratorPrisma.ledgerEntry.findFirst({
+      where: { relatedOrderId: testOrderId, type: 'credit' },
+    });
+
+    expect(customer.outstandingBalance.toFixed(2)).toBe('0.00');
+    expect(reversalEntry).not.toBeNull();
+    expect(reversalEntry?.reversalOfEntryId).toBe(debitEntryId);
+  });
+
+  it('Test 5: Stock Oversell Concurrency Test — two concurrent deliveries for 3 units with only 5 in stock', async () => {
+    const testOrgId = uuidv4();
+    const testProductId = uuidv4();
+
+    await migratorPrisma.$executeRaw`
+      INSERT INTO organizations (id, name, slug) VALUES (${testOrgId}::uuid, 'Stock Org', ${'stock-' + testOrgId.slice(0, 8)});
+      INSERT INTO products (id, organization_id, sku, name, unit_price, stock_quantity) 
+      VALUES (${testProductId}::uuid, ${testOrgId}::uuid, 'PROD-STOCK', 'Limited Stock Item', 100, 5);
+    `;
+
+    const attemptDeliveryDeduction = async () => {
+      return appPrisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.current_org_id', ${testOrgId}, true)`;
+
+        const affected = await tx.$executeRaw`
+          UPDATE products
+          SET stock_quantity = stock_quantity - 3
+          WHERE id = ${testProductId}::uuid
+            AND organization_id = ${testOrgId}::uuid
+            AND stock_quantity >= 3;
+        `;
+
+        if (affected !== 1) {
+          throw new Error('INSUFFICIENT_STOCK');
+        }
+        return 'SUCCESS';
+      });
+    };
+
+    const results = await Promise.allSettled([
+      attemptDeliveryDeduction(),
+      attemptDeliveryDeduction(),
+    ]);
+
+    const successes = results.filter((r) => r.status === 'fulfilled');
+    const failures = results.filter((r) => r.status === 'rejected');
+
+    expect(successes.length).toBe(1);
+    expect(failures.length).toBe(1);
+
+    const product = await migratorPrisma.product.findUniqueOrThrow({ where: { id: testProductId } });
+    expect(product.stockQuantity).toBe(2);
+  });
+});

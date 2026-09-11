@@ -1,0 +1,70 @@
+-- ==============================================================================
+-- WholesaleHub Multi-Tenant Roles, Permissions & RLS Setup
+-- ==============================================================================
+
+-- 1. Create Migration/Owner Role (runs DDL, owns tables)
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wholesalehub_migrator') THEN
+    CREATE ROLE wholesalehub_migrator WITH LOGIN PASSWORD 'migrator_secure_password';
+  END IF;
+END
+$$;
+
+GRANT ALL PRIVILEGES ON DATABASE wholesalehub TO wholesalehub_migrator;
+
+-- 2. Create Application Role (runs DML, non-owner strictly subjected to RLS)
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wholesalehub_app') THEN
+    CREATE ROLE wholesalehub_app WITH LOGIN PASSWORD 'app_secure_password';
+  END IF;
+END
+$$;
+
+GRANT CONNECT ON DATABASE wholesalehub TO wholesalehub_app;
+
+-- 3. Schema Permissions in wholesalehub database
+GRANT USAGE, CREATE ON SCHEMA public TO wholesalehub_migrator;
+GRANT USAGE ON SCHEMA public TO wholesalehub_app;
+
+-- Set default privileges for all FUTURE tables and sequences created by wholesalehub_migrator
+ALTER DEFAULT PRIVILEGES FOR ROLE wholesalehub_migrator IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO wholesalehub_app;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE wholesalehub_migrator IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO wholesalehub_app;
+
+-- ==============================================================================
+-- Helper Script to Apply RLS + FORCE RLS on All Tenant Tables Post-Migration
+-- ==============================================================================
+
+CREATE OR REPLACE PROCEDURE apply_tenant_rls_policies()
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    tbl text;
+    tenant_tables text[] := ARRAY[
+        'products',
+        'customers',
+        'orders',
+        'order_items',
+        'ledger_entries',
+        'inventory_movements',
+        'payments'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY tenant_tables LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', tbl);
+        EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY;', tbl);
+        
+        -- Drop policy if exists to make rerun idempotent
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I;', tbl);
+        
+        EXECUTE format('
+            CREATE POLICY tenant_isolation ON %I
+            USING (organization_id = NULLIF(current_setting(''app.current_org_id'', true), '''')::uuid);
+        ', tbl);
+    END LOOP;
+END;
+$$;
