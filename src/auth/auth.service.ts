@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   ConflictException,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -10,13 +11,15 @@ import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrgRole } from '@prisma/client';
 import {
-  RegisterDto,
+  RegisterOwnerDto,
+  RegisterSalesmanDto,
   LoginDto,
   RefreshTokenDto,
   SwitchOrgDto,
   ResetPasswordDto,
 } from './dto/auth.dto';
 import { JwtPayload } from './strategies/jwt.strategy';
+import { generateJoinCode } from '../common/utils/join-code.util';
 
 @Injectable()
 export class AuthService {
@@ -29,12 +32,25 @@ export class AuthService {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
-  async register(dto: RegisterDto) {
+  private async generateUniqueJoinCode(tx: any): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const code = generateJoinCode(8);
+      const existing = await tx.organization.findUnique({
+        where: { joinCode: code },
+      });
+      if (!existing) {
+        return code;
+      }
+    }
+    throw new ConflictException('Failed to allocate a unique join code. Please try again.');
+  }
+
+  async registerOwner(dto: RegisterOwnerDto) {
     const existingUser = await this.prisma.user.findUnique({
       where: { phone: dto.phone },
     });
     if (existingUser) {
-      throw new ConflictException('User with this phone number already exists');
+      throw new ConflictException('This phone number is already registered');
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
@@ -45,12 +61,22 @@ export class AuthService {
       .concat('-', Math.floor(1000 + Math.random() * 9000).toString());
 
     return this.prisma.$transaction(async (tx) => {
+      const joinCode = await this.generateUniqueJoinCode(tx);
+
+      // Organization is the tenant root (no RLS filter on itself)
       const org = await tx.organization.create({
         data: {
           name: dto.organizationName,
           slug,
+          joinCode,
         },
       });
+
+      // Set tenant context before creating membership (since FORCE RLS applies to org-scoped tables)
+      await tx.$executeRawUnsafe(
+        `SELECT set_config('app.current_org_id', $1, true)`,
+        org.id,
+      );
 
       const user = await tx.user.create({
         data: {
@@ -69,7 +95,71 @@ export class AuthService {
         },
       });
 
-      return this.generateAuthTokens(user, membership, org.id);
+      const tokens = await this.generateAuthTokens(user, membership, org.id);
+      return {
+        ...tokens,
+        organization: {
+          id: org.id,
+          name: org.name,
+          slug: org.slug,
+          joinCode: org.joinCode,
+        },
+      };
+    });
+  }
+
+  async registerSalesman(dto: RegisterSalesmanDto) {
+    // 1. Phone uniqueness check
+    const existingUser = await this.prisma.user.findUnique({
+      where: { phone: dto.phone },
+    });
+    if (existingUser) {
+      throw new ConflictException('This phone number is already registered');
+    }
+
+    // 2. Validate join code
+    const org = await this.prisma.organization.findUnique({
+      where: { joinCode: dto.joinCode.toUpperCase().trim() },
+    });
+    if (!org) {
+      throw new BadRequestException('Invalid organization join code');
+    }
+
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+
+    return this.prisma.$transaction(async (tx) => {
+      // Set tenant context for the organization before creating membership
+      await tx.$executeRawUnsafe(
+        `SELECT set_config('app.current_org_id', $1, true)`,
+        org.id,
+      );
+
+      const user = await tx.user.create({
+        data: {
+          phone: dto.phone,
+          email: dto.email,
+          fullName: dto.fullName,
+          passwordHash,
+        },
+      });
+
+      const membership = await tx.organizationMembership.create({
+        data: {
+          organizationId: org.id,
+          userId: user.id,
+          role: OrgRole.salesman,
+        },
+      });
+
+      const tokens = await this.generateAuthTokens(user, membership, org.id);
+      return {
+        ...tokens,
+        organization: {
+          id: org.id,
+          name: org.name,
+          slug: org.slug,
+        },
+      };
     });
   }
 

@@ -10,7 +10,8 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import {
-  RegisterDto,
+  RegisterOwnerDto,
+  RegisterSalesmanDto,
   LoginDto,
   RefreshTokenDto,
   SwitchOrgDto,
@@ -26,9 +27,16 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Public()
-  @Post('register')
-  register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto);
+  @Post('register/owner')
+  registerOwner(@Body() dto: RegisterOwnerDto) {
+    return this.authService.registerOwner(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } }) // 10 attempts per minute per IP
+  @Post('register/salesman')
+  registerSalesman(@Body() dto: RegisterSalesmanDto) {
+    return this.authService.registerSalesman(dto);
   }
 
   @Public()

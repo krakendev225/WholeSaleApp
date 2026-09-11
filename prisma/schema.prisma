@@ -47,6 +47,7 @@ model Organization {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name      String
   slug      String   @unique
+  joinCode  String   @unique @map("join_code")
   plan      String   @default("trial")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
 

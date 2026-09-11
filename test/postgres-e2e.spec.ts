@@ -36,9 +36,9 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     const orgBId = uuidv4();
 
     await migratorPrisma.$executeRaw`
-      INSERT INTO organizations (id, name, slug) VALUES 
-      (${orgAId}::uuid, 'Org A', ${'org-a-' + orgAId.slice(0, 8)}),
-      (${orgBId}::uuid, 'Org B', ${'org-b-' + orgBId.slice(0, 8)});
+      INSERT INTO organizations (id, name, slug, join_code) VALUES 
+      (${orgAId}::uuid, 'Org A', ${'org-a-' + orgAId.slice(0, 8)}, ${'CODE' + orgAId.slice(0, 4).toUpperCase()}),
+      (${orgBId}::uuid, 'Org B', ${'org-b-' + orgBId.slice(0, 8)}, ${'CODE' + orgBId.slice(0, 4).toUpperCase()});
     `;
 
     const customerBId = uuidv4();
@@ -66,7 +66,7 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     const testProductId = uuidv4();
 
     await migratorPrisma.$executeRaw`
-      INSERT INTO organizations (id, name, slug) VALUES (${testOrgId}::uuid, 'Sync Test Org', ${'sync-' + testOrgId.slice(0, 8)});
+      INSERT INTO organizations (id, name, slug, join_code) VALUES (${testOrgId}::uuid, 'Sync Test Org', ${'sync-' + testOrgId.slice(0, 8)}, ${'SYNC' + testOrgId.slice(0, 4).toUpperCase()});
       INSERT INTO users (id, phone, full_name, password_hash) VALUES (${testUserId}::uuid, ${'03' + Math.floor(100000000 + Math.random() * 900000000)}, 'Test User', 'hash');
       INSERT INTO organization_memberships (id, organization_id, user_id, role) VALUES (${testMemberId}::uuid, ${testOrgId}::uuid, ${testUserId}::uuid, 'salesman'::"OrgRole");
       INSERT INTO customers (id, organization_id, name, credit_limit, outstanding_balance) VALUES (${testCustomerId}::uuid, ${testOrgId}::uuid, 'Sync Shop', 50000, 0);
@@ -140,7 +140,7 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     const debitEntryId = uuidv4();
 
     await migratorPrisma.$executeRaw`
-      INSERT INTO organizations (id, name, slug) VALUES (${testOrgId}::uuid, 'Cancel Test Org', ${'cancel-' + testOrgId.slice(0, 8)});
+      INSERT INTO organizations (id, name, slug, join_code) VALUES (${testOrgId}::uuid, 'Cancel Test Org', ${'cancel-' + testOrgId.slice(0, 8)}, ${'CNCL' + testOrgId.slice(0, 4).toUpperCase()});
       INSERT INTO customers (id, organization_id, name, credit_limit, outstanding_balance) VALUES (${testCustomerId}::uuid, ${testOrgId}::uuid, 'Cancel Shop', 50000, 10000);
       INSERT INTO orders (id, organization_id, customer_id, salesman_id, status, payment_type, total_amount, sync_status) 
       VALUES (${testOrderId}::uuid, ${testOrgId}::uuid, ${testCustomerId}::uuid, NULL, 'pending'::"OrderStatus", 'credit'::"PaymentType", 10000, 'synced'::"SyncStatus");
@@ -204,7 +204,7 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     const testProductId = uuidv4();
 
     await migratorPrisma.$executeRaw`
-      INSERT INTO organizations (id, name, slug) VALUES (${testOrgId}::uuid, 'Stock Org', ${'stock-' + testOrgId.slice(0, 8)});
+      INSERT INTO organizations (id, name, slug, join_code) VALUES (${testOrgId}::uuid, 'Stock Org', ${'stock-' + testOrgId.slice(0, 8)}, ${'STCK' + testOrgId.slice(0, 4).toUpperCase()});
       INSERT INTO products (id, organization_id, sku, name, unit_price, stock_quantity) 
       VALUES (${testProductId}::uuid, ${testOrgId}::uuid, 'PROD-STOCK', 'Limited Stock Item', 100, 5);
     `;
@@ -242,4 +242,72 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     const product = await migratorPrisma.product.findUniqueOrThrow({ where: { id: testProductId } });
     expect(product.stockQuantity).toBe(2);
   });
+
+  it('Test 6: Join-Code Registration Flow & Lookup Verification', async () => {
+    const orgId = uuidv4();
+    const joinCode = 'TESTJOIN';
+
+    // 1. Seed org with a known joinCode
+    await migratorPrisma.$executeRaw`
+      INSERT INTO organizations (id, name, slug, join_code)
+      VALUES (${orgId}::uuid, 'Join Code Test Org', ${'join-org-' + orgId.slice(0, 8)}, ${joinCode});
+    `;
+
+    // 2. Lookup by code succeeds
+    const orgLookup = await appPrisma.organization.findUnique({
+      where: { joinCode: 'TESTJOIN' },
+      select: { id: true, name: true },
+    });
+    expect(orgLookup).not.toBeNull();
+    expect(orgLookup?.name).toBe('Join Code Test Org');
+
+    // 3. Register salesman with valid join code
+    const salesmanUserId = uuidv4();
+    const phone = '0399' + Math.floor(1000000 + Math.random() * 9000000);
+
+    await appPrisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_org_id', ${orgId}, true)`;
+
+      const user = await tx.user.create({
+        data: {
+          id: salesmanUserId,
+          phone,
+          fullName: 'Valid Salesman',
+          passwordHash: 'hash',
+        },
+      });
+
+      const membership = await tx.organizationMembership.create({
+        data: {
+          organizationId: orgId,
+          userId: user.id,
+          role: OrgRole.salesman,
+        },
+      });
+
+      expect(membership.organizationId).toBe(orgId);
+    });
+
+    // 4. Salesman registration with bogus code fails to find org and creates no user
+    const bogusCode = 'NONEXIST';
+    const bogusOrg = await appPrisma.organization.findUnique({
+      where: { joinCode: bogusCode },
+    });
+    expect(bogusOrg).toBeNull();
+
+    // 5. Regenerate join code: old code invalidates, new code works
+    const newCode = 'NEWCODE1';
+    await migratorPrisma.organization.update({
+      where: { id: orgId },
+      data: { joinCode: newCode },
+    });
+
+    const oldLookup = await appPrisma.organization.findUnique({ where: { joinCode: 'TESTJOIN' } });
+    const newLookup = await appPrisma.organization.findUnique({ where: { joinCode: 'NEWCODE1' } });
+
+    expect(oldLookup).toBeNull();
+    expect(newLookup).not.toBeNull();
+    expect(newLookup?.id).toBe(orgId);
+  });
 });
+

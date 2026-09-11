@@ -29,6 +29,7 @@ async function main() {
       id: crypto.randomUUID(),
       name: 'Khan Wholesale Traders',
       slug: 'khan-wholesale-traders',
+      joinCode: 'KHAN2026',
       plan: 'pro',
     },
   });

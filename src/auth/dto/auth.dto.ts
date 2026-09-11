@@ -1,6 +1,10 @@
 import { IsString, IsNotEmpty, Matches, MinLength, IsOptional, IsEmail } from 'class-validator';
 
-export class RegisterDto {
+export class RegisterOwnerDto {
+  @IsString()
+  @IsNotEmpty()
+  fullName: string;
+
   @IsString()
   @IsNotEmpty()
   @Matches(/^03\d{9}$/, {
@@ -19,11 +23,33 @@ export class RegisterDto {
 
   @IsString()
   @IsNotEmpty()
+  organizationName: string;
+}
+
+export class RegisterSalesmanDto {
+  @IsString()
+  @IsNotEmpty()
   fullName: string;
 
   @IsString()
   @IsNotEmpty()
-  organizationName: string;
+  @Matches(/^03\d{9}$/, {
+    message: 'Phone must be a valid Pakistani mobile number (e.g. 03001234567)',
+  })
+  phone: string;
+
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(6, { message: 'Password must be at least 6 characters' })
+  password: string;
+
+  @IsString()
+  @IsNotEmpty()
+  joinCode: string;
 }
 
 export class LoginDto {
