@@ -31,7 +31,7 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     expect(result[0].current_user).toBe('wholesalehub_app');
   });
 
-  it('Test 2: Multi-Tenant RLS Leak Test — Org A cannot select Org B customer even with ID', async () => {
+  it('Test 2: Multi-Tenant RLS Leak Test — Org A cannot select Org B customer or order items, and cannot write into Org B', async () => {
     const orgAId = uuidv4();
     const orgBId = uuidv4();
 
@@ -42,19 +42,54 @@ describe('PostgreSQL Live Integration & Concurrency Test Suite', () => {
     `;
 
     const customerBId = uuidv4();
+    const productBId = uuidv4();
+    const orderBId = uuidv4();
+    const orderItemBId = uuidv4();
+
     await migratorPrisma.$executeRaw`
       INSERT INTO customers (id, organization_id, name, credit_limit, outstanding_balance) VALUES
       (${customerBId}::uuid, ${orgBId}::uuid, 'Customer In Org B', 50000, 0);
+
+      INSERT INTO products (id, organization_id, sku, name, unit_price, stock_quantity) VALUES
+      (${productBId}::uuid, ${orgBId}::uuid, 'SKU-B', 'Product Org B', 100, 10);
+
+      INSERT INTO orders (id, organization_id, customer_id, salesman_id, status, payment_type, total_amount) VALUES
+      (${orderBId}::uuid, ${orgBId}::uuid, ${customerBId}::uuid, NULL, 'pending'::"OrderStatus", 'cash'::"PaymentType", 200);
+
+      INSERT INTO order_items (id, order_id, product_id, quantity, unit_price) VALUES
+      (${orderItemBId}::uuid, ${orderBId}::uuid, ${productBId}::uuid, 2, 100);
     `;
 
+    // 1. Org A cannot read Org B customer
     await appPrisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_org_id', ${orgAId}, true)`;
 
       const customer = await tx.customer.findUnique({
         where: { id: customerBId },
       });
-
       expect(customer).toBeNull();
+
+      // 2. Org A cannot read Org B order items (indirect RLS via orders table)
+      const orderItem = await tx.orderItem.findUnique({
+        where: { id: orderItemBId },
+      });
+      expect(orderItem).toBeNull();
+
+      // 3. Org A cannot update Org B customer even if ID is known
+      const updateResult = await tx.$executeRaw`
+        UPDATE customers
+        SET name = 'Hacked Name'
+        WHERE id = ${customerBId}::uuid;
+      `;
+      expect(updateResult).toBe(0);
+
+      // 4. Org A cannot insert data with organization_id = orgBId (WITH CHECK constraint)
+      await expect(
+        tx.$executeRaw`
+          INSERT INTO customers (id, organization_id, name)
+          VALUES (${uuidv4()}::uuid, ${orgBId}::uuid, 'Malicious Tenant Insert');
+        `,
+      ).rejects.toThrow();
     });
   });
 

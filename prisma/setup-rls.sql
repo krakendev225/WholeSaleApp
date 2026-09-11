@@ -46,17 +46,17 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     tbl text;
-    tenant_tables text[] := ARRAY[
+    direct_tenant_tables text[] := ARRAY[
         'products',
         'customers',
         'orders',
-        'order_items',
         'ledger_entries',
         'inventory_movements',
         'payments'
     ];
 BEGIN
-    FOREACH tbl IN ARRAY tenant_tables LOOP
+    -- 1. Direct tenant tables containing organization_id column
+    FOREACH tbl IN ARRAY direct_tenant_tables LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', tbl);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY;', tbl);
         
@@ -68,5 +68,18 @@ BEGIN
             USING (organization_id = NULLIF(current_setting(''app.current_org_id'', true), '''')::uuid);
         ', tbl);
     END LOOP;
+
+    -- 2. Indirect tenant tables (order_items links to orders via order_id)
+    ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE order_items FORCE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS tenant_isolation ON order_items;
+    CREATE POLICY tenant_isolation ON order_items
+    USING (
+        EXISTS (
+            SELECT 1 FROM orders o
+            WHERE o.id = order_items.order_id
+              AND o.organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        )
+    );
 END;
 $$;
