@@ -9,8 +9,8 @@ describe('Join Code Utility Unit Tests', () => {
     expect(code6).toHaveLength(6);
   });
 
-  it('strictly excludes confusing characters (0, O, 1, I, L)', () => {
-    const forbiddenChars = ['0', 'O', '1', 'I', 'L'];
+  it('strictly excludes confusing and profane characters (0, O, 1, I, L, U)', () => {
+    const forbiddenChars = ['0', 'O', '1', 'I', 'L', 'U'];
     for (let i = 0; i < 200; i++) {
       const code = generateJoinCode(8);
       for (const char of forbiddenChars) {
@@ -23,6 +23,7 @@ describe('Join Code Utility Unit Tests', () => {
   it('detects invalid format codes containing forbidden characters or wrong length', () => {
     expect(isValidJoinCodeFormat('ABC01234')).toBe(false); // contains 0 and 1
     expect(isValidJoinCodeFormat('ABCI1234')).toBe(false); // contains I
+    expect(isValidJoinCodeFormat('ABCU1234')).toBe(false); // contains U
     expect(isValidJoinCodeFormat('SHORT')).toBe(false); // < 6 chars
     expect(isValidJoinCodeFormat('TOOLONG123')).toBe(false); // > 8 chars
   });

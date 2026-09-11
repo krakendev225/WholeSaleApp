@@ -2,10 +2,10 @@ import * as crypto from 'crypto';
 
 /**
  * Generates an unambiguous, human-readable 8-character uppercase alphanumeric join code.
- * Excludes confusing characters: 0, O, 1, I, L.
- * Allowed characters: 23456789ABCDEFGHJKMNPQRSTUVWXYZ (31 chars)
+ * Excludes confusing and profane-forming characters: 0, O, 1, I, L, U.
+ * Canonical 30-character set: 23456789ABCDEFGHJKMNPQRSTVWXYZ
  */
-export const JOIN_CODE_CHARSET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+export const JOIN_CODE_CHARSET = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 export function generateJoinCode(length = 8): string {
   const bytes = crypto.randomBytes(length);
