@@ -3,10 +3,11 @@
 -- ==============================================================================
 
 -- 1. Create Migration/Owner Role (runs DDL, owns tables)
+-- In production, roles and passwords should be provisioned via DBA / environment secrets.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wholesalehub_migrator') THEN
-    CREATE ROLE wholesalehub_migrator WITH LOGIN PASSWORD 'migrator_secure_password';
+    CREATE ROLE wholesalehub_migrator WITH LOGIN PASSWORD 'REPLACE_WITH_MIGRATOR_PASSWORD';
   END IF;
 END
 $$;
@@ -14,10 +15,11 @@ $$;
 GRANT ALL PRIVILEGES ON DATABASE wholesalehub TO wholesalehub_migrator;
 
 -- 2. Create Application Role (runs DML, non-owner strictly subjected to RLS)
+-- In production, roles and passwords should be provisioned via DBA / environment secrets.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'wholesalehub_app') THEN
-    CREATE ROLE wholesalehub_app WITH LOGIN PASSWORD 'app_secure_password';
+    CREATE ROLE wholesalehub_app WITH LOGIN PASSWORD 'REPLACE_WITH_APP_PASSWORD';
   END IF;
 END
 $$;
