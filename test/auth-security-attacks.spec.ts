@@ -1070,6 +1070,568 @@ describe('Authentication Security Attacks', () => {
       });
     });
   });
+
+  describe('Phase 5 — Business Logic Abuse & Financial Invariants', () => {
+    let ownerToken: string;
+    let salesmanToken: string;
+    let productId: string;
+    let customerId: string;
+    const initialUnitPrice = 250;
+    const initialStock = 50;
+
+    beforeAll(async () => {
+      // 1. Create a dedicated organization for Business Logic Abuse testing
+      const resOwner = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send({
+          phone: `03${Date.now().toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'Logic Abuse Owner',
+          organizationName: `Logic Abuse Org ${Date.now()}`,
+        });
+      expect(resOwner.status).toBe(201);
+      const ownerData = resOwner.body.data || resOwner.body;
+      ownerToken = ownerData.accessToken;
+      const joinCode = ownerData.organization.joinCode;
+
+      // 2. Create Salesman
+      const resSalesman = await request(BASE_URL)
+        .post('/auth/register/salesman')
+        .send({
+          phone: `03${(Date.now() + 1).toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'Logic Abuse Salesman',
+          joinCode,
+        });
+      expect(resSalesman.status).toBe(201);
+      const salesmanData = resSalesman.body.data || resSalesman.body;
+      salesmanToken = salesmanData.accessToken;
+      const salesmanMembershipId = salesmanData.user.membershipId;
+
+      // 3. Create Product (price: 250, stock: 50)
+      const resProduct = await request(BASE_URL)
+        .post('/products')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          sku: `SKU-LOGIC-${Date.now()}`,
+          name: 'Business Logic Test Item',
+          category: 'Provisions',
+          unitPrice: initialUnitPrice,
+          stockQuantity: initialStock,
+        });
+      expect(resProduct.status).toBe(201);
+      productId = (resProduct.body.data || resProduct.body).id;
+
+      // 4. Create Customer
+      const resCustomer = await request(BASE_URL)
+        .post('/customers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          name: 'Logic Test Shop',
+          phone: `03${(Date.now() + 2).toString().slice(-9)}`,
+          address: 'Anarkali Bazaar, Lahore',
+          creditLimit: 100000,
+          assignedSalesmanId: salesmanMembershipId,
+        });
+      expect(resCustomer.status).toBe(201);
+      customerId = (resCustomer.body.data || resCustomer.body).id;
+    });
+
+    // 1. Quantity Invariants
+    describe('1. Quantity Invariants', () => {
+      it('rejects order with zero quantity (0) (400)', async () => {
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId, quantity: 0 }],
+          });
+        expect(res.status).toBe(400);
+      });
+
+      it('rejects order with negative quantity (-5) (400)', async () => {
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId, quantity: -5 }],
+          });
+        expect(res.status).toBe(400);
+      });
+
+      it('rejects order with fractional/decimal quantity (2.5) where integer is required (400)', async () => {
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId, quantity: 2.5 }],
+          });
+        // Class-validator or sync integer check must reject
+        expect([400, 422]).toContain(res.status);
+      });
+
+      it('rejects offline sync with zero or negative quantity (400/failed)', async () => {
+        const res = await request(BASE_URL)
+          .post('/orders/sync')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            orders: [
+              {
+                id: crypto.randomUUID(),
+                customerId,
+                paymentType: 'cash',
+                createdAt: new Date().toISOString(),
+                items: [{ productId, quantity: -3 }],
+              },
+            ],
+          });
+        // DTO validation fails at root (400) or per-item status is failed
+        if (res.status === 201) {
+          const data = res.body.data || res.body;
+          expect(data[0].status).toBe('failed');
+        } else {
+          expect(res.status).toBe(400);
+        }
+      });
+    });
+
+    // 2. Price Manipulation & Authoritative Recalculation
+    describe('2. Price Manipulation & Total Invariants', () => {
+      it('Part A: rejects order with client-supplied unitPrice or totalAmount (400 forbidNonWhitelisted)', async () => {
+        // Attacker attempts to forge unitPrice and totalAmount in payload
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId, quantity: 5, unitPrice: 1 }],
+            totalAmount: 5,
+          });
+
+        expect(res.status).toBe(400);
+        const errorBody = JSON.stringify(res.body);
+        expect(errorBody).toMatch(/totalAmount should not exist|items\.0\.unitPrice should not exist/);
+      });
+
+      it('Part B: legitimate order calculates authoritative price and total from product catalog', async () => {
+        // Product catalog price is 250. Client only sends productId and quantity: 5.
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId, quantity: 5 }],
+          });
+
+        expect(res.status).toBe(201);
+        const order = res.body.data || res.body;
+        // Server MUST have recalculated totalAmount as 1250.00 (5 * 250)
+        expect(Number(order.totalAmount)).toBe(1250);
+        expect(Number(order.items[0].unitPrice)).toBe(250);
+      });
+    });
+
+    // 3. Payment & Sub-Ledger Invariants
+    describe('3. Payment & Sub-Ledger Invariants', () => {
+      it('rejects payment with zero amount (0) (400)', async () => {
+        const res = await request(BASE_URL)
+          .post('/payments')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            amount: 0,
+            method: 'cash',
+          });
+        expect(res.status).toBe(400);
+      });
+
+      it('rejects payment with negative amount (-500) (400)', async () => {
+        const res = await request(BASE_URL)
+          .post('/payments')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            amount: -500,
+            method: 'cash',
+          });
+        expect(res.status).toBe(400);
+      });
+
+      it('ensures customer balance decrements exactly by payment amount and creates matching sub-ledger credit', async () => {
+        // Read customer balance before payment
+        const resCustBefore = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceBefore = Number((resCustBefore.body.data || resCustBefore.body).outstandingBalance);
+
+        // Submit payment of 500
+        const paymentAmount = 500;
+        const resPay = await request(BASE_URL)
+          .post('/payments')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            amount: paymentAmount,
+            method: 'cash',
+            notes: 'Exact balance check',
+          });
+        expect(resPay.status).toBe(201);
+
+        // Read customer balance after payment
+        const resCustAfter = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfter = Number((resCustAfter.body.data || resCustAfter.body).outstandingBalance);
+
+        expect(balanceAfter).toBe(balanceBefore - paymentAmount);
+
+        // Verify ledger has matching credit entry
+        const resLedger = await request(BASE_URL)
+          .get(`/customers/${customerId}/ledger`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const ledgerData = resLedger.body.data || resLedger.body;
+        const latestEntry = ledgerData.entries[0];
+        expect(latestEntry.type).toBe('credit');
+        expect(Number(latestEntry.amount)).toBe(paymentAmount);
+      });
+    });
+
+    // 4. Order State Machine & Transition Rules
+    describe('4. Order State Machine Transitions & Cancellation Reversals', () => {
+      let testOrderId: string;
+
+      it('rejects illegal status transition (e.g. pending -> delivered directly without approval/dispatch) (400)', async () => {
+        // Create pending order
+        const resCreate = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId, quantity: 2 }],
+          });
+        expect(resCreate.status).toBe(201);
+        testOrderId = (resCreate.body.data || resCreate.body).id;
+
+        // Try direct transition: pending -> delivered (illegal bypass of workflow)
+        const resDirect = await request(BASE_URL)
+          .patch(`/orders/${testOrderId}/status`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'delivered' });
+
+        expect(resDirect.status).toBe(400);
+      });
+
+      it('rejects non-owner advancing order status (403)', async () => {
+        const resSalesmanAdvance = await request(BASE_URL)
+          .patch(`/orders/${testOrderId}/status`)
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({ status: 'approved' });
+
+        expect(resSalesmanAdvance.status).toBe(403);
+      });
+
+      it('cancelling a credit order reverts customer outstanding balance and creates ledger reversal', async () => {
+        // Check balance before cancellation
+        const resCustBefore = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceBefore = Number((resCustBefore.body.data || resCustBefore.body).outstandingBalance);
+
+        // Cancel the pending order (total: 2 * 250 = 500)
+        const resCancel = await request(BASE_URL)
+          .patch(`/orders/${testOrderId}/status`)
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({ status: 'cancelled', reason: 'Customer changed mind' });
+        expect(resCancel.status).toBe(200);
+
+        // Customer balance must be decremented by 500
+        const resCustAfter = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfter = Number((resCustAfter.body.data || resCustAfter.body).outstandingBalance);
+        expect(balanceAfter).toBe(balanceBefore - 500);
+
+        // Check ledger has reversal entry
+        const resLedger = await request(BASE_URL)
+          .get(`/customers/${customerId}/ledger`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const ledgerData = resLedger.body.data || resLedger.body;
+        const cancellationEntry = ledgerData.entries.find(
+          (e: any) => e.relatedOrderId === testOrderId && e.type === 'credit',
+        );
+        expect(cancellationEntry).toBeDefined();
+        expect(Number(cancellationEntry.amount)).toBe(500);
+      });
+
+      it('cancelling an already cancelled order is idempotent and does not double-reverse balance', async () => {
+        const resCustBefore = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceBefore = Number((resCustBefore.body.data || resCustBefore.body).outstandingBalance);
+
+        // Repeat cancellation
+        const resRepeat = await request(BASE_URL)
+          .patch(`/orders/${testOrderId}/status`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'cancelled', reason: 'Duplicate cancel attack' });
+        expect(resRepeat.status).toBe(200);
+
+        // Balance MUST NOT change
+        const resCustAfter = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfter = Number((resCustAfter.body.data || resCustAfter.body).outstandingBalance);
+        expect(balanceAfter).toBe(balanceBefore);
+      });
+    });
+
+    // 5. Inventory Invariants & Over-Delivery Prevention
+    describe('5. Inventory Invariants & Stock Bounds', () => {
+      let scarceProductId: string;
+
+      beforeAll(async () => {
+        // Create product with only 2 units in stock
+        const res = await request(BASE_URL)
+          .post('/products')
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({
+            sku: `SCARCE-${Date.now()}`,
+            name: 'Limited Edition Product',
+            category: 'Premium',
+            unitPrice: 1000,
+            stockQuantity: 2,
+          });
+        expect(res.status).toBe(201);
+        scarceProductId = (res.body.data || res.body).id;
+      });
+
+      it('rejects manual stock adjustment that would reduce stock below zero (409 Conflict)', async () => {
+        const res = await request(BASE_URL)
+          .post(`/products/${scarceProductId}/adjust-stock`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ quantityChange: -10, notes: 'Trying to drive stock negative' });
+
+        expect(res.status).toBe(409);
+
+        // Verify stock remains 2
+        const resProd = await request(BASE_URL)
+          .get(`/products/${scarceProductId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        expect((resProd.body.data || resProd.body).stockQuantity).toBe(2);
+      });
+
+      it('prevents delivering order when requested quantity exceeds available stock (409 Conflict)', async () => {
+        // Create order for 5 units (available: 2)
+        const resOrder = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            customerId,
+            paymentType: 'credit',
+            items: [{ productId: scarceProductId, quantity: 5 }],
+          });
+        expect(resOrder.status).toBe(201);
+        const orderId = (resOrder.body.data || resOrder.body).id;
+
+        // Transition: pending -> approved -> processing -> dispatched
+        await request(BASE_URL)
+          .patch(`/orders/${orderId}/status`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'approved' });
+
+        await request(BASE_URL)
+          .patch(`/orders/${orderId}/status`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'processing' });
+
+        await request(BASE_URL)
+          .patch(`/orders/${orderId}/status`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'dispatched' });
+
+        // Now attempt delivery (atomic SQL decrement WHERE stock_quantity >= 5)
+        const resDeliver = await request(BASE_URL)
+          .patch(`/orders/${orderId}/status`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'delivered' });
+
+        // Must fail with 409 Conflict (insufficient stock)
+        expect(resDeliver.status).toBe(409);
+
+        // Verify stock is still 2 and NOT negative
+        const resProd = await request(BASE_URL)
+          .get(`/products/${scarceProductId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        expect((resProd.body.data || resProd.body).stockQuantity).toBe(2);
+      });
+    });
+
+    // 6. Offline Sync Abuse & Replay Attacks
+    describe('6. Offline Sync Abuse & Replay Attacks', () => {
+      const offlineOrderId = crypto.randomUUID();
+      const offlinePaymentId = crypto.randomUUID();
+
+      it('offline order sync replay: submitting the exact same order UUID twice is idempotent and does not duplicate financial or ledger effects', async () => {
+        const syncPayload = {
+          orders: [
+            {
+              id: offlineOrderId,
+              customerId,
+              paymentType: 'credit',
+              createdAt: new Date().toISOString(),
+              items: [{ productId, quantity: 1 }],
+            },
+          ],
+        };
+
+        // First submission -> status: synced
+        const res1 = await request(BASE_URL)
+          .post('/orders/sync')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send(syncPayload);
+        expect(res1.status).toBe(201);
+        expect((res1.body.data || res1.body)[0].status).toBe('synced');
+
+        // Check balance after first sync
+        const resCust1 = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfterFirstSync = Number((resCust1.body.data || resCust1.body).outstandingBalance);
+
+        // Replay submission with same UUID -> status: already_synced
+        const res2 = await request(BASE_URL)
+          .post('/orders/sync')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send(syncPayload);
+        expect(res2.status).toBe(201);
+        expect((res2.body.data || res2.body)[0].status).toBe('already_synced');
+
+        // Check balance after replay: MUST NOT HAVE DOUBLED!
+        const resCust2 = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfterReplay = Number((resCust2.body.data || resCust2.body).outstandingBalance);
+        expect(balanceAfterReplay).toBe(balanceAfterFirstSync);
+      });
+
+      it('offline payment sync replay: submitting the exact same payment UUID twice is idempotent and does not double-credit customer', async () => {
+        const syncPayload = {
+          payments: [
+            {
+              id: offlinePaymentId,
+              customerId,
+              amount: 150,
+              method: 'cash',
+              notes: 'Sync idempotency test',
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        };
+
+        // First sync -> status: synced
+        const res1 = await request(BASE_URL)
+          .post('/payments/sync')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send(syncPayload);
+        expect(res1.status).toBe(201);
+        expect((res1.body.data || res1.body)[0].status).toBe('synced');
+
+        // Balance after first payment
+        const resCust1 = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfterFirstPayment = Number((resCust1.body.data || resCust1.body).outstandingBalance);
+
+        // Replay same payment UUID -> status: already_synced
+        const res2 = await request(BASE_URL)
+          .post('/payments/sync')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send(syncPayload);
+        expect(res2.status).toBe(201);
+        expect((res2.body.data || res2.body)[0].status).toBe('already_synced');
+
+        // Balance must remain identical (not decremented twice)
+        const resCust2 = await request(BASE_URL)
+          .get(`/customers/${customerId}`)
+          .set('Authorization', `Bearer ${ownerToken}`);
+        const balanceAfterReplay = Number((resCust2.body.data || resCust2.body).outstandingBalance);
+        expect(balanceAfterReplay).toBe(balanceAfterFirstPayment);
+      });
+
+      it('rejects sync items with creation timestamp outside the 7-day acceptable window', async () => {
+        const staleDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(); // 10 days ago
+        const res = await request(BASE_URL)
+          .post('/orders/sync')
+          .set('Authorization', `Bearer ${salesmanToken}`)
+          .send({
+            orders: [
+              {
+                id: crypto.randomUUID(),
+                customerId,
+                paymentType: 'credit',
+                createdAt: staleDate,
+                items: [{ productId, quantity: 1 }],
+              },
+            ],
+          });
+
+        expect(res.status).toBe(201);
+        const data = res.body.data || res.body;
+        expect(data[0].status).toBe('failed');
+      });
+    });
+
+    // 7. Concurrency & Race Condition Attacks
+    describe('7. Concurrency & Financial Race Invariants', () => {
+      it('concurrent sync race: sending the same new order UUID across 5 simultaneous requests produces exactly 1 creation and 4 already_synced', async () => {
+        const concurrentOrderId = crypto.randomUUID();
+        const payload = {
+          orders: [
+            {
+              id: concurrentOrderId,
+              customerId,
+              paymentType: 'credit',
+              createdAt: new Date().toISOString(),
+              items: [{ productId, quantity: 1 }],
+            },
+          ],
+        };
+
+        // Fire 5 simultaneous requests with the exact same order UUID
+        const responses = await Promise.all(
+          Array.from({ length: 5 }).map(() =>
+            request(BASE_URL)
+              .post('/orders/sync')
+              .set('Authorization', `Bearer ${salesmanToken}`)
+              .send(payload),
+          ),
+        );
+
+        responses.forEach((res) => expect(res.status).toBe(201));
+
+        const statuses = responses.map((res) => {
+          const data = res.body.data || res.body;
+          return data[0].status;
+        });
+
+        const syncedCount = statuses.filter((s) => s === 'synced').length;
+        const alreadySyncedCount = statuses.filter((s) => s === 'already_synced').length;
+
+        // Exactly 1 request successfully inserts, exactly 4 return already_synced
+        expect(syncedCount).toBe(1);
+        expect(alreadySyncedCount).toBe(4);
+      });
+    });
+  });
 });
 
 function base64Url(value: string): string {

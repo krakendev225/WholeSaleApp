@@ -5,6 +5,7 @@ import {
   IsArray,
   ValidateNested,
   IsNumber,
+  IsInt,
   Min,
   IsUUID,
   IsOptional,
@@ -18,7 +19,7 @@ export class OrderItemInputDto {
   @IsNotEmpty()
   productId: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(1)
   @Type(() => Number)
   quantity: number;
@@ -43,7 +44,7 @@ export class SyncOrderItemDto {
   @IsNotEmpty()
   productId: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(1)
   @Type(() => Number)
   quantity: number;
