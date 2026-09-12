@@ -17,8 +17,16 @@ export class OrderSyncService {
   ) {
     const results = [];
     for (const orderDto of dto.orders) {
-      const res = await this.syncSingleOrder(orgId, salesmanId, orderDto);
-      results.push(res);
+      try {
+        const res = await this.syncSingleOrder(orgId, salesmanId, orderDto);
+        results.push(res);
+      } catch (err: any) {
+        results.push({
+          id: orderDto.id,
+          status: 'failed',
+          error: err.message || 'Sync failed',
+        });
+      }
     }
     return results;
   }
@@ -56,6 +64,11 @@ export class OrderSyncService {
 
       let totalAmount = new Prisma.Decimal(0);
       const itemsData = dto.items.map((item) => {
+        if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+          throw new BadRequestException(
+            `Quantity for product ${item.productId} must be a positive integer`,
+          );
+        }
         const prod = catalogProducts.find((p) => p.id === item.productId);
         if (!prod) {
           throw new BadRequestException(`Product ${item.productId} not found`);
@@ -91,6 +104,14 @@ export class OrderSyncService {
           where: { id: dto.id },
           include: { items: true },
         });
+
+        // If existing is null under RLS, the UUID collides with an external tenant!
+        if (!existing) {
+          throw new BadRequestException(
+            `Order ID collision: ID ${dto.id} is already taken by another entity`,
+          );
+        }
+
         return { id: dto.id, status: 'already_synced', order: existing };
       }
 

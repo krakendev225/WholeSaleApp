@@ -106,8 +106,16 @@ export class PaymentsService {
   ) {
     const results = [];
     for (const paymentDto of dto.payments) {
-      const res = await this.syncSinglePayment(orgId, salesmanId, paymentDto);
-      results.push(res);
+      try {
+        const res = await this.syncSinglePayment(orgId, salesmanId, paymentDto);
+        results.push(res);
+      } catch (err: any) {
+        results.push({
+          id: paymentDto.id,
+          status: 'failed',
+          error: err.message || 'Sync failed',
+        });
+      }
     }
     return results;
   }
@@ -126,6 +134,10 @@ export class PaymentsService {
       throw new BadRequestException(
         `Payment ${dto.id} creation timestamp outside acceptable sanity window`,
       );
+    }
+
+    if (dto.amount <= 0 || isNaN(dto.amount)) {
+      throw new BadRequestException('Payment amount must be greater than zero');
     }
 
     const paymentAmount = new Prisma.Decimal(dto.amount);
@@ -157,6 +169,14 @@ export class PaymentsService {
       if (inserted.length === 0) {
         // Already synced: query existing payment without error
         const existing = await tx.payment.findUnique({ where: { id: dto.id } });
+
+        // If existing is null under RLS, the UUID collides with an external tenant!
+        if (!existing) {
+          throw new BadRequestException(
+            `Payment ID collision: ID ${dto.id} is already taken by another entity`,
+          );
+        }
+
         return { id: dto.id, status: 'already_synced', payment: existing };
       }
 
