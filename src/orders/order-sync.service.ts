@@ -40,7 +40,15 @@ export class OrderSyncService {
     }
 
     return this.tenantPrisma.runInTenantContext(orgId, async (tx) => {
-      // 1. Calculate authoritative server totals using Prisma.Decimal
+      // 1. Explicit Customer verification (never trust foreign keys alone)
+      const customer = await tx.customer.findUnique({
+        where: { id: dto.customerId },
+      });
+      if (!customer || customer.organizationId !== orgId) {
+        throw new BadRequestException(`Customer ${dto.customerId} not found`);
+      }
+
+      // 2. Calculate authoritative server totals using Prisma.Decimal
       const productIds = dto.items.map((i) => i.productId);
       const catalogProducts = await tx.product.findMany({
         where: { id: { in: productIds }, organizationId: orgId },
@@ -61,7 +69,7 @@ export class OrderSyncService {
         };
       });
 
-      // 2. Atomic insert with conflict suppression: transaction is NEVER aborted
+      // 3. Atomic insert with conflict suppression: transaction is NEVER aborted
       const inserted = await tx.$queryRaw<{ id: string }[]>`
         INSERT INTO orders (
           id, organization_id, customer_id, salesman_id, status,

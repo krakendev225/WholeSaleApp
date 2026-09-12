@@ -131,7 +131,15 @@ export class PaymentsService {
     const paymentAmount = new Prisma.Decimal(dto.amount);
 
     return this.tenantPrisma.runInTenantContext(orgId, async (tx) => {
-      // Atomic insert with conflict suppression: transaction is NEVER aborted
+      // 1. Explicit Customer verification (never trust foreign keys alone)
+      const customer = await tx.customer.findUnique({
+        where: { id: dto.customerId },
+      });
+      if (!customer || customer.organizationId !== orgId) {
+        throw new BadRequestException(`Customer ${dto.customerId} not found`);
+      }
+
+      // 2. Atomic insert with conflict suppression: transaction is NEVER aborted
       const inserted = await tx.$queryRaw<{ id: string }[]>`
         INSERT INTO payments (
           id, organization_id, customer_id, salesman_id,
