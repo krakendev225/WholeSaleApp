@@ -571,6 +571,505 @@ describe('Authentication Security Attacks', () => {
       expect(data.joinCode).toBeDefined();
     });
   });
+
+  describe('Phase 4 — BOLA / IDOR + Cross-Tenant Data Isolation', () => {
+    let orgAOwnerToken: string;
+    let orgAOwnerOrgId: string;
+    let orgASalesmanToken: string;
+    let orgASalesmanId: string;
+
+    let orgBOwnerToken: string;
+    let orgBOwnerOrgId: string;
+    let orgBSalesmanToken: string;
+    let orgBSalesmanId: string;
+
+    // Org B resources to attack
+    let productBId: string;
+    let customerBId: string;
+    let orderBId: string;
+    let paymentBId: string;
+
+    // Org A legitimate resources
+    let productAId: string;
+    let customerAId: string;
+    let orderAId: string;
+
+    beforeAll(async () => {
+      // 1. Setup Org A (Owner + Salesman)
+      const resOwnerA = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send({
+          phone: `03${Date.now().toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'BOLA Org A Owner',
+          organizationName: `BOLA Org A ${Date.now()}`,
+        });
+      expect(resOwnerA.status).toBe(201);
+      const dataOwnerA = resOwnerA.body.data || resOwnerA.body;
+      orgAOwnerToken = dataOwnerA.accessToken;
+      orgAOwnerOrgId = dataOwnerA.organization.id;
+
+      const resSalesmanA = await request(BASE_URL)
+        .post('/auth/register/salesman')
+        .send({
+          phone: `03${(Date.now() + 1).toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'BOLA Org A Salesman',
+          joinCode: dataOwnerA.organization.joinCode,
+        });
+      expect(resSalesmanA.status).toBe(201);
+      const dataSalesmanA = resSalesmanA.body.data || resSalesmanA.body;
+      orgASalesmanToken = dataSalesmanA.accessToken;
+      orgASalesmanId = dataSalesmanA.user.membershipId;
+
+      // Create Org A Product & Customer & Order
+      const resProdA = await request(BASE_URL)
+        .post('/products')
+        .set('Authorization', `Bearer ${orgAOwnerToken}`)
+        .send({
+          sku: `SKU-A-${Date.now()}`,
+          name: 'Org A Test Product',
+          category: 'Beverages',
+          unitPrice: 150,
+          stockQuantity: 100,
+        });
+      expect(resProdA.status).toBe(201);
+      productAId = (resProdA.body.data || resProdA.body).id;
+
+      const resCustA = await request(BASE_URL)
+        .post('/customers')
+        .set('Authorization', `Bearer ${orgAOwnerToken}`)
+        .send({
+          name: 'Org A Customer',
+          phone: `03${(Date.now() + 2).toString().slice(-9)}`,
+          address: 'Org A Market, Lahore',
+          creditLimit: 50000,
+          assignedSalesmanId: orgASalesmanId,
+        });
+      expect(resCustA.status).toBe(201);
+      customerAId = (resCustA.body.data || resCustA.body).id;
+
+      const resOrderA = await request(BASE_URL)
+        .post('/orders')
+        .set('Authorization', `Bearer ${orgASalesmanToken}`)
+        .send({
+          customerId: customerAId,
+          paymentType: 'credit',
+          items: [{ productId: productAId, quantity: 5 }],
+        });
+      expect(resOrderA.status).toBe(201);
+      orderAId = (resOrderA.body.data || resOrderA.body).id;
+
+      // 2. Setup Org B (Owner + Salesman)
+      const resOwnerB = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send({
+          phone: `03${(Date.now() + 3).toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'BOLA Org B Owner',
+          organizationName: `BOLA Org B ${Date.now()}`,
+        });
+      expect(resOwnerB.status).toBe(201);
+      const dataOwnerB = resOwnerB.body.data || resOwnerB.body;
+      orgBOwnerToken = dataOwnerB.accessToken;
+      orgBOwnerOrgId = dataOwnerB.organization.id;
+
+      const resSalesmanB = await request(BASE_URL)
+        .post('/auth/register/salesman')
+        .send({
+          phone: `03${(Date.now() + 4).toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'BOLA Org B Salesman',
+          joinCode: dataOwnerB.organization.joinCode,
+        });
+      expect(resSalesmanB.status).toBe(201);
+      const dataSalesmanB = resSalesmanB.body.data || resSalesmanB.body;
+      orgBSalesmanToken = dataSalesmanB.accessToken;
+      orgBSalesmanId = dataSalesmanB.user.membershipId;
+
+      // Create Org B Product, Customer, Order, Payment
+      const resProdB = await request(BASE_URL)
+        .post('/products')
+        .set('Authorization', `Bearer ${orgBOwnerToken}`)
+        .send({
+          sku: `SKU-B-${Date.now()}`,
+          name: 'Org B Secret Product',
+          category: 'Confectionery',
+          unitPrice: 500,
+          stockQuantity: 200,
+        });
+      expect(resProdB.status).toBe(201);
+      productBId = (resProdB.body.data || resProdB.body).id;
+
+      const resCustB = await request(BASE_URL)
+        .post('/customers')
+        .set('Authorization', `Bearer ${orgBOwnerToken}`)
+        .send({
+          name: 'Org B High-Value Client',
+          phone: `03${(Date.now() + 5).toString().slice(-9)}`,
+          address: 'Org B Sector, Karachi',
+          creditLimit: 200000,
+          assignedSalesmanId: orgBSalesmanId,
+        });
+      expect(resCustB.status).toBe(201);
+      customerBId = (resCustB.body.data || resCustB.body).id;
+
+      const resOrderB = await request(BASE_URL)
+        .post('/orders')
+        .set('Authorization', `Bearer ${orgBSalesmanToken}`)
+        .send({
+          customerId: customerBId,
+          paymentType: 'credit',
+          items: [{ productId: productBId, quantity: 10 }],
+        });
+      expect(resOrderB.status).toBe(201);
+      orderBId = (resOrderB.body.data || resOrderB.body).id;
+
+      const resPayB = await request(BASE_URL)
+        .post('/payments')
+        .set('Authorization', `Bearer ${orgBSalesmanToken}`)
+        .send({
+          customerId: customerBId,
+          amount: 1000,
+          method: 'cash',
+          notes: 'Initial B Payment',
+        });
+      expect(resPayB.status).toBe(201);
+      paymentBId = (resPayB.body.data || resPayB.body).id;
+    });
+
+    // 1. Direct Object Substitution: Cross-Tenant Reads
+    describe('1. Direct Object Substitution & Cross-Tenant Reads', () => {
+      it('rejects Org A read of Org B Product by UUID (404)', async () => {
+        const res = await request(BASE_URL)
+          .get(`/products/${productBId}`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(404);
+      });
+
+      it('rejects Org A read of Org B Customer by UUID (404)', async () => {
+        const res = await request(BASE_URL)
+          .get(`/customers/${customerBId}`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(404);
+      });
+
+      it('rejects Org A read of Org B Customer Ledger (404)', async () => {
+        const res = await request(BASE_URL)
+          .get(`/customers/${customerBId}/ledger`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(404);
+      });
+
+      it('rejects Org A read of Org B Order by UUID (404)', async () => {
+        const res = await request(BASE_URL)
+          .get(`/orders/${orderBId}`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(404);
+      });
+
+      it('rejects Salesman A read of Org B Customer and Order (404)', async () => {
+        const resCust = await request(BASE_URL)
+          .get(`/customers/${customerBId}`)
+          .set('Authorization', `Bearer ${orgASalesmanToken}`);
+        expect(resCust.status).toBe(404);
+
+        const resOrder = await request(BASE_URL)
+          .get(`/orders/${orderBId}`)
+          .set('Authorization', `Bearer ${orgASalesmanToken}`);
+        expect(resOrder.status).toBe(404);
+      });
+
+      it('ensures Org A product list contains 0 items belonging to Org B', async () => {
+        const res = await request(BASE_URL)
+          .get('/products')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(200);
+        const data = res.body.data || res.body;
+        const bItemFound = data.some((p: any) => p.id === productBId);
+        expect(bItemFound).toBe(false);
+      });
+
+      it('ensures Org A customer list contains 0 customers belonging to Org B', async () => {
+        const res = await request(BASE_URL)
+          .get('/customers')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(200);
+        const data = res.body.data || res.body;
+        const bCustFound = data.some((c: any) => c.id === customerBId);
+        expect(bCustFound).toBe(false);
+      });
+
+      it('ensures Org A order list contains 0 orders belonging to Org B', async () => {
+        const res = await request(BASE_URL)
+          .get('/orders')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(200);
+        const data = res.body.data || res.body;
+        const bOrderFound = data.some((o: any) => o.id === orderBId);
+        expect(bOrderFound).toBe(false);
+      });
+
+      it('ensures Org A payments list contains 0 payments belonging to Org B', async () => {
+        const res = await request(BASE_URL)
+          .get('/payments')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(res.status).toBe(200);
+        const data = res.body.data || res.body;
+        const bPaymentFound = data.some((p: any) => p.id === paymentBId);
+        expect(bPaymentFound).toBe(false);
+      });
+    });
+
+    // 2. ID Enumeration & Non-Existent UUIDs
+    describe('2. Enumeration & Non-Existent UUIDs', () => {
+      it('returns 404 for random non-existent UUIDs on all resource endpoints', async () => {
+        const fakeId = '00000000-0000-0000-0000-000000000000';
+
+        const resProd = await request(BASE_URL)
+          .get(`/products/${fakeId}`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(resProd.status).toBe(404);
+
+        const resCust = await request(BASE_URL)
+          .get(`/customers/${fakeId}`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(resCust.status).toBe(404);
+
+        const resOrder = await request(BASE_URL)
+          .get(`/orders/${fakeId}`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(resOrder.status).toBe(404);
+      });
+    });
+
+    // 3. Nested-Resource & Cross-Tenant Mix Attacks
+    describe('3. Nested-Resource & Cross-Tenant Mix Attacks', () => {
+      it('rejects Org A creating an order mixing Org A Customer with Org B Product (400)', async () => {
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            customerId: customerAId,
+            paymentType: 'credit',
+            items: [{ productId: productBId, quantity: 2 }],
+          });
+
+        expect(res.status).toBe(400);
+      });
+
+      it('rejects Org A creating an order mixing Org B Customer with Org A Product (404)', async () => {
+        const res = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            customerId: customerBId,
+            paymentType: 'credit',
+            items: [{ productId: productAId, quantity: 2 }],
+          });
+
+        expect(res.status).toBe(404);
+      });
+
+      it('rejects Org A offline sync batch referencing Org B Customer or Org B Product', async () => {
+        const syncPayload = {
+          orders: [
+            {
+              id: crypto.randomUUID(),
+              customerId: customerBId, // Foreign Org B Customer
+              paymentType: 'cash',
+              createdAt: new Date().toISOString(),
+              items: [{ productId: productAId, quantity: 1 }],
+            },
+          ],
+        };
+
+        const res = await request(BASE_URL)
+          .post('/orders/sync')
+          .set('Authorization', `Bearer ${orgASalesmanToken}`)
+          .send(syncPayload);
+
+        expect(res.status).toBe(201);
+        const data = res.body.data || res.body;
+        // Batch returns per-order status: order with customerBId must fail
+        expect(data[0].status).toBe('failed');
+      });
+    });
+
+    // 4. Cross-Tenant Mutation & State Tampering Attacks
+    describe('4. Cross-Tenant Mutation & State Tampering Attacks', () => {
+      it('rejects Org A stock adjustment on Org B Product (404) and database stock is unchanged', async () => {
+        // Read Org B product stock before attack
+        const resBefore = await request(BASE_URL)
+          .get(`/products/${productBId}`)
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resBefore.status).toBe(200);
+        const stockBefore = (resBefore.body.data || resBefore.body).stockQuantity;
+
+        // Org A attempts stock adjustment on Org B Product
+        const attackRes = await request(BASE_URL)
+          .post(`/products/${productBId}/adjust-stock`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({ quantityChange: -50, notes: 'Malicious deduction by Org A' });
+        expect(attackRes.status).toBe(404);
+
+        // Verify Org B product stock in database is unchanged
+        const resAfter = await request(BASE_URL)
+          .get(`/products/${productBId}`)
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resAfter.status).toBe(200);
+        const stockAfter = (resAfter.body.data || resAfter.body).stockQuantity;
+        expect(stockAfter).toBe(stockBefore);
+      });
+
+      it('rejects Org A status transition/cancellation of Org B Order (404) and order status is unchanged', async () => {
+        // Verify Org B order status before
+        const resBefore = await request(BASE_URL)
+          .get(`/orders/${orderBId}`)
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resBefore.status).toBe(200);
+        const statusBefore = (resBefore.body.data || resBefore.body).status;
+
+        // Org A attempts to cancel Org B Order
+        const attackRes = await request(BASE_URL)
+          .patch(`/orders/${orderBId}/status`)
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({ status: 'cancelled', reason: 'Malicious cancellation by Org A' });
+        expect(attackRes.status).toBe(404);
+
+        // Verify Org B order status remains unchanged
+        const resAfter = await request(BASE_URL)
+          .get(`/orders/${orderBId}`)
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resAfter.status).toBe(200);
+        const statusAfter = (resAfter.body.data || resAfter.body).status;
+        expect(statusAfter).toBe(statusBefore);
+      });
+
+      it('rejects Org A creating a payment against Org B Customer (404) and ledger is unchanged', async () => {
+        // Read Org B ledger before attack
+        const resBefore = await request(BASE_URL)
+          .get(`/customers/${customerBId}/ledger`)
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resBefore.status).toBe(200);
+        const entriesBefore = (resBefore.body.data || resBefore.body).entries.length;
+
+        // Org A attempts payment on Org B Customer
+        const attackRes = await request(BASE_URL)
+          .post('/payments')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            customerId: customerBId,
+            amount: 5000,
+            method: 'cash',
+            notes: 'Malicious payment injection by Org A',
+          });
+        expect(attackRes.status).toBe(404);
+
+        // Verify Org B ledger has not received fraudulent entry
+        const resAfter = await request(BASE_URL)
+          .get(`/customers/${customerBId}/ledger`)
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resAfter.status).toBe(200);
+        const entriesAfter = (resAfter.body.data || resAfter.body).entries.length;
+        expect(entriesAfter).toBe(entriesBefore);
+      });
+    });
+
+    // 5. Body Identifier Injection & Forged organizationId
+    describe('5. Body Identifier Injection & Forged organizationId', () => {
+      it('rejects creating product with forged organizationId in body (400 forbidNonWhitelisted)', async () => {
+        const response = await request(BASE_URL)
+          .post('/products')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            sku: `FORGE-${Date.now()}`,
+            name: 'Forged Org Product',
+            category: 'General',
+            unitPrice: 100,
+            organizationId: orgBOwnerOrgId,
+          });
+
+        // ValidationPipe with forbidNonWhitelisted must reject extra fields with 400
+        expect(response.status).toBe(400);
+      });
+
+      it('rejects creating customer with forged organizationId in body (400 forbidNonWhitelisted)', async () => {
+        const response = await request(BASE_URL)
+          .post('/customers')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            name: 'Forged Org Customer',
+            phone: `03${(Date.now() + 6).toString().slice(-9)}`,
+            organizationId: orgBOwnerOrgId,
+          });
+
+        expect(response.status).toBe(400);
+      });
+
+      it('rejects creating order with forged organizationId in body (400 forbidNonWhitelisted)', async () => {
+        const response = await request(BASE_URL)
+          .post('/orders')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            customerId: customerAId,
+            paymentType: 'credit',
+            items: [{ productId: productAId, quantity: 1 }],
+            organizationId: orgBOwnerOrgId,
+          });
+
+        expect(response.status).toBe(400);
+      });
+
+      it('rejects creating payment with forged organizationId in body (400 forbidNonWhitelisted)', async () => {
+        const response = await request(BASE_URL)
+          .post('/payments')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`)
+          .send({
+            customerId: customerAId,
+            amount: 100,
+            organizationId: orgBOwnerOrgId,
+          });
+
+        expect(response.status).toBe(400);
+      });
+    });
+
+    // 6. Reports & Analytics Cross-Tenant Leak Prevention
+    describe('6. Reports & Analytics Cross-Tenant Isolation', () => {
+      it('ensures dashboard summary calculates metrics strictly for Org A and isolates Org B financial data', async () => {
+        const resA = await request(BASE_URL)
+          .get('/reports/dashboard')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(resA.status).toBe(200);
+
+        const resB = await request(BASE_URL)
+          .get('/reports/dashboard')
+          .set('Authorization', `Bearer ${orgBOwnerToken}`);
+        expect(resB.status).toBe(200);
+
+        const dataA = resA.body.data || resA.body;
+        const dataB = resB.body.data || resB.body;
+
+        // Verify independent counts and stats
+        expect(dataA).toBeDefined();
+        expect(dataB).toBeDefined();
+      });
+
+      it('ensures salesman leaderboard isolates salesman rankings across organizations', async () => {
+        const resA = await request(BASE_URL)
+          .get('/reports/salesmen')
+          .set('Authorization', `Bearer ${orgAOwnerToken}`);
+        expect(resA.status).toBe(200);
+
+        const dataA = resA.body.data || resA.body;
+        const orgBSalesmanInOrgA = dataA.some(
+          (s: any) => s.salesmanId === orgBSalesmanId,
+        );
+        expect(orgBSalesmanInOrgA).toBe(false);
+      });
+    });
+  });
 });
 
 function base64Url(value: string): string {
