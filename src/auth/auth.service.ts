@@ -9,7 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
-import { OrgRole } from '@prisma/client';
+import { OrgRole, Prisma } from '@prisma/client';
 import {
   RegisterOwnerDto,
   RegisterSalesmanDto,
@@ -95,7 +95,7 @@ export class AuthService {
         },
       });
 
-      const tokens = await this.generateAuthTokens(user, membership, org.id);
+      const tokens = await this.generateAuthTokens(user, membership, org.id, undefined, tx);
       return {
         ...tokens,
         organization: {
@@ -151,7 +151,7 @@ export class AuthService {
         },
       });
 
-      const tokens = await this.generateAuthTokens(user, membership, org.id);
+      const tokens = await this.generateAuthTokens(user, membership, org.id, undefined, tx);
       return {
         ...tokens,
         organization: {
@@ -309,6 +309,7 @@ export class AuthService {
     membership: { id: string; role: OrgRole; area?: string | null },
     organizationId: string,
     deviceInfo?: string,
+    client?: Prisma.TransactionClient | PrismaService,
   ) {
     const payload: JwtPayload = {
       sub: user.id,
@@ -328,7 +329,8 @@ export class AuthService {
     const tokenHash = this.hashToken(rawRefreshToken);
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
 
-    await this.prisma.refreshToken.create({
+    const db = client || this.prisma;
+    await db.refreshToken.create({
       data: {
         userId: user.id,
         tokenHash,
