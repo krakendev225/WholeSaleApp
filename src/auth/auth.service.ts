@@ -221,12 +221,22 @@ export class AuthService {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    // Revoke the old token (rotation)
-    await this.prisma.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date() },
+    // Atomic compare-and-set: only the first concurrent request can revoke this token
+    const revoked = await this.prisma.refreshToken.updateMany({
+      where: {
+        id: stored.id,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: new Date(),
+      },
     });
 
+    if (revoked.count !== 1) {
+      throw new UnauthorizedException('Token already used or concurrent refresh detected');
+    }
+
+    // ONLY NOW issue the replacement token pair
     const activeMembership = stored.user.memberships[0];
     return this.generateAuthTokens(
       stored.user,
