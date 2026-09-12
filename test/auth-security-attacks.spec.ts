@@ -13,6 +13,8 @@ if (!JWT_SECRET) {
 }
 
 describe('Authentication Security Attacks', () => {
+  jest.setTimeout(30000);
+
   let accessToken: string;
   let refreshToken: string;
   let organizationId: string;
@@ -219,6 +221,184 @@ describe('Authentication Security Attacks', () => {
         .send({
           organizationId,
         });
+
+      expect(response.status).toBe(401);
+    });
+  });
+
+  describe('Phase 2 — Refresh Token Attacks', () => {
+    it('normal refresh: valid refresh token rotates and returns new access + refresh tokens', async () => {
+      const response = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken });
+
+      expect(response.status).toBe(200);
+
+      const data = response.body.data || response.body;
+      expect(data.accessToken).toBeDefined();
+      expect(data.refreshToken).toBeDefined();
+      expect(typeof data.refreshToken).toBe('string');
+      expect(data.refreshToken).not.toBe(refreshToken);
+
+      // Save new tokens for subsequent tests
+      accessToken = data.accessToken;
+      refreshToken = data.refreshToken;
+    });
+
+    it('old-token replay: reuse of the original refresh token is rejected with 401', async () => {
+      // Replaying the first original refresh token that was just rotated
+      const originalToken = testUser.phone; // We can re-test using the original registration token
+      // Specifically, we use the token before rotation:
+      // Note: in the previous test, 'refreshToken' was updated to the new token.
+      // Let's create a fresh user specifically for old-token replay to ensure test independence:
+      const isolatedUser = {
+        phone: `03${Date.now().toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Replay Test Owner',
+        organizationName: `Replay Test Org ${Date.now()}`,
+      };
+
+      const reg = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send(isolatedUser);
+      expect(reg.status).toBe(201);
+      const regData = reg.body.data || reg.body;
+      const initialRefreshToken = regData.refreshToken;
+
+      // 1. Rotate once -> Should succeed
+      const firstRefresh = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: initialRefreshToken });
+      expect(firstRefresh.status).toBe(200);
+      const rotatedData = firstRefresh.body.data || firstRefresh.body;
+      expect(rotatedData.refreshToken).not.toBe(initialRefreshToken);
+
+      // 2. Replay initialRefreshToken -> Should be rejected with 401
+      const replay = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: initialRefreshToken });
+
+      expect(replay.status).toBe(401);
+    });
+
+    it(
+      'concurrent 10-request race: exactly 1 request succeeds (200) and 9 fail (401)',
+      async () => {
+        // Create a dedicated user to isolate this race condition test
+        const raceUser = {
+          phone: `03${Date.now().toString().slice(-9)}`,
+          password: 'TestPassword123!',
+          fullName: 'Race Test Owner',
+          organizationName: `Race Test Org ${Date.now()}`,
+        };
+
+        const reg = await request(BASE_URL)
+          .post('/auth/register/owner')
+          .send(raceUser);
+        expect(reg.status).toBe(201);
+        const regData = reg.body.data || reg.body;
+        const raceRefreshToken = regData.refreshToken;
+
+        // Fire 10 simultaneous refresh requests with the exact same refresh token
+        const promises = Array.from({ length: 10 }).map(() =>
+          request(BASE_URL)
+            .post('/auth/refresh')
+            .send({ refreshToken: raceRefreshToken }),
+        );
+
+        const responses = await Promise.all(promises);
+
+        const successfulResponses = responses.filter((r) => r.status === 200);
+        const failedResponses = responses.filter((r) => r.status === 401);
+
+        // Exactly 1 must succeed under CAS atomicity
+        expect(successfulResponses.length).toBe(1);
+        expect(failedResponses.length).toBe(9);
+
+        // The successful response must contain a valid, genuinely new token pair
+        const successData =
+          successfulResponses[0].body.data || successfulResponses[0].body;
+        expect(successData.accessToken).toBeDefined();
+        expect(successData.refreshToken).toBeDefined();
+        expect(successData.refreshToken).not.toBe(raceRefreshToken);
+      },
+      20000,
+    );
+
+    it('replacement-token validity: rotated replacement token works once, then replay fails', async () => {
+      const isolatedUser = {
+        phone: `03${Date.now().toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Replacement Test Owner',
+        organizationName: `Replacement Test Org ${Date.now()}`,
+      };
+
+      const reg = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send(isolatedUser);
+      expect(reg.status).toBe(201);
+      const regData = reg.body.data || reg.body;
+
+      // 1. Rotate to get Token B
+      const firstRefresh = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: regData.refreshToken });
+      expect(firstRefresh.status).toBe(200);
+      const firstData = firstRefresh.body.data || firstRefresh.body;
+      const replacementToken = firstData.refreshToken;
+
+      // 2. Token B should work to get Token C
+      const secondRefresh = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: replacementToken });
+      expect(secondRefresh.status).toBe(200);
+      const secondData = secondRefresh.body.data || secondRefresh.body;
+      expect(secondData.accessToken).toBeDefined();
+      expect(secondData.refreshToken).not.toBe(replacementToken);
+
+      // 3. Replay of Token B must now fail with 401
+      const replayTokenB = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: replacementToken });
+      expect(replayTokenB.status).toBe(401);
+    });
+
+    it('logout revocation: logging out invalidates the refresh token', async () => {
+      const logoutUser = {
+        phone: `03${Date.now().toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Logout Test Owner',
+        organizationName: `Logout Test Org ${Date.now()}`,
+      };
+
+      const reg = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send(logoutUser);
+      expect(reg.status).toBe(201);
+      const regData = reg.body.data || reg.body;
+      const userAccessToken = regData.accessToken;
+      const userRefreshToken = regData.refreshToken;
+
+      // Call logout endpoint (requires valid JWT access token in header)
+      const logoutRes = await request(BASE_URL)
+        .post('/auth/logout')
+        .set('Authorization', `Bearer ${userAccessToken}`)
+        .send({ refreshToken: userRefreshToken });
+      expect(logoutRes.status).toBe(200);
+
+      // Attempt to refresh using the logged-out refresh token -> 401
+      const refreshAfterLogout = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: userRefreshToken });
+      expect(refreshAfterLogout.status).toBe(401);
+    });
+
+    it('invalid/random token: fabricated refresh token is rejected with 401', async () => {
+      const randomFakeToken = crypto.randomBytes(40).toString('hex');
+
+      const response = await request(BASE_URL)
+        .post('/auth/refresh')
+        .send({ refreshToken: randomFakeToken });
 
       expect(response.status).toBe(401);
     });
