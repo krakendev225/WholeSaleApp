@@ -320,8 +320,7 @@ export class AuthService {
     };
 
     const accessToken = this.jwtService.sign(payload, {
-      secret:
-        process.env.JWT_SECRET || 'wholesalehub_jwt_super_secret_access_key_change_in_prod_2026',
+      secret: process.env.JWT_SECRET!,
       expiresIn: 900, // 15 mins in seconds
     });
 
