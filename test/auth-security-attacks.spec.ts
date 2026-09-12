@@ -403,6 +403,174 @@ describe('Authentication Security Attacks', () => {
       expect(response.status).toBe(401);
     });
   });
+
+  describe('Phase 3 — RBAC / Privilege Escalation', () => {
+    let orgAOwnerToken: string;
+    let orgAOwnerOrgId: string;
+    let orgASalesmanToken: string;
+    let orgASalesmanMembershipId: string;
+
+    let orgBOwnerToken: string;
+    let orgBOwnerOrgId: string;
+    let orgBSalesmanMembershipId: string;
+
+    beforeAll(async () => {
+      // 1. Setup Organization A with an Owner and a Salesman
+      const ownerA = {
+        phone: `03${Date.now().toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Org A Owner',
+        organizationName: `Org A ${Date.now()}`,
+      };
+      const resOwnerA = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send(ownerA);
+      expect(resOwnerA.status).toBe(201);
+      const dataOwnerA = resOwnerA.body.data || resOwnerA.body;
+      orgAOwnerToken = dataOwnerA.accessToken;
+      orgAOwnerOrgId = dataOwnerA.organization.id;
+      const joinCodeA = dataOwnerA.organization.joinCode;
+
+      const salesmanA = {
+        phone: `03${(Date.now() + 1).toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Org A Salesman',
+        joinCode: joinCodeA,
+      };
+      const resSalesmanA = await request(BASE_URL)
+        .post('/auth/register/salesman')
+        .send(salesmanA);
+      expect(resSalesmanA.status).toBe(201);
+      const dataSalesmanA = resSalesmanA.body.data || resSalesmanA.body;
+      orgASalesmanToken = dataSalesmanA.accessToken;
+      orgASalesmanMembershipId = dataSalesmanA.user.membershipId;
+
+      // 2. Setup Organization B with an Owner and a Salesman
+      const ownerB = {
+        phone: `03${(Date.now() + 2).toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Org B Owner',
+        organizationName: `Org B ${Date.now()}`,
+      };
+      const resOwnerB = await request(BASE_URL)
+        .post('/auth/register/owner')
+        .send(ownerB);
+      expect(resOwnerB.status).toBe(201);
+      const dataOwnerB = resOwnerB.body.data || resOwnerB.body;
+      orgBOwnerToken = dataOwnerB.accessToken;
+      orgBOwnerOrgId = dataOwnerB.organization.id;
+      const joinCodeB = dataOwnerB.organization.joinCode;
+
+      const salesmanB = {
+        phone: `03${(Date.now() + 3).toString().slice(-9)}`,
+        password: 'TestPassword123!',
+        fullName: 'Org B Salesman',
+        joinCode: joinCodeB,
+      };
+      const resSalesmanB = await request(BASE_URL)
+        .post('/auth/register/salesman')
+        .send(salesmanB);
+      expect(resSalesmanB.status).toBe(201);
+      const dataSalesmanB = resSalesmanB.body.data || resSalesmanB.body;
+      orgBSalesmanMembershipId = dataSalesmanB.user.membershipId;
+    });
+
+    it('1. Salesman owner-endpoint attacks: genuine salesman JWT attempting owner-only endpoints is rejected with 403', async () => {
+      // Endpoint 1: regenerate join code (owner only)
+      const resJoinCode = await request(BASE_URL)
+        .post('/organizations/join-code/regenerate')
+        .set('Authorization', `Bearer ${orgASalesmanToken}`)
+        .send();
+      expect(resJoinCode.status).toBe(403);
+
+      // Endpoint 2: reset member password (owner only)
+      const resReset = await request(BASE_URL)
+        .post(`/auth/members/${orgASalesmanMembershipId}/reset-password`)
+        .set('Authorization', `Bearer ${orgASalesmanToken}`)
+        .send({ newPassword: 'NewHackedPassword123!' });
+      expect(resReset.status).toBe(403);
+    });
+
+    it('2. Forged role claim: modifying role: "salesman" -> "owner" without resigning fails with 401', async () => {
+      const forgedRoleToken = tamperWithPayload(orgASalesmanToken, {
+        role: 'owner',
+      });
+
+      // Attempt owner-only endpoint with forged role token
+      const response = await request(BASE_URL)
+        .post('/organizations/join-code/regenerate')
+        .set('Authorization', `Bearer ${forgedRoleToken}`)
+        .send();
+
+      expect(response.status).toBe(401);
+    });
+
+    it('3. Cross-org owner attack: Owner A attempting to manipulate Org B member or resources is rejected (404/403)', async () => {
+      // Owner A attempts to reset Org B's member password
+      const resCrossReset = await request(BASE_URL)
+        .post(`/auth/members/${orgBSalesmanMembershipId}/reset-password`)
+        .set('Authorization', `Bearer ${orgAOwnerToken}`)
+        .send({ newPassword: 'AttackerTakeover123!' });
+
+      // Should be 404 (or 403) - backend raises NotFoundException('Member not found in current organization')
+      expect([403, 404]).toContain(resCrossReset.status);
+    });
+
+    it('4. Fake role header: injecting X-Role: owner does not elevate salesman privileges (403)', async () => {
+      const response = await request(BASE_URL)
+        .post('/organizations/join-code/regenerate')
+        .set('Authorization', `Bearer ${orgASalesmanToken}`)
+        .set('X-Role', 'owner')
+        .set('x-user-role', 'owner')
+        .send();
+
+      expect(response.status).toBe(403);
+    });
+
+    it('5. Fake role body: injecting { role: "owner" } in body does not elevate salesman privileges (403)', async () => {
+      const response = await request(BASE_URL)
+        .post('/organizations/join-code/regenerate')
+        .set('Authorization', `Bearer ${orgASalesmanToken}`)
+        .send({ role: 'owner' });
+
+      expect(response.status).toBe(403);
+    });
+
+    it('6. Membership manipulation: tampered membershipId in JWT without signature is rejected (401)', async () => {
+      const tamperedMembershipToken = tamperWithPayload(orgAOwnerToken, {
+        membershipId: orgBSalesmanMembershipId,
+      });
+
+      const response = await request(BASE_URL)
+        .post('/organizations/join-code/regenerate')
+        .set('Authorization', `Bearer ${tamperedMembershipToken}`)
+        .send();
+
+      expect(response.status).toBe(401);
+    });
+
+    it('7. Organization manipulation: attempting to switch or manipulate Org B with Org A token is rejected (401/403)', async () => {
+      // Owner A attempts to switch context to Org B
+      const response = await request(BASE_URL)
+        .post('/auth/switch-org')
+        .set('Authorization', `Bearer ${orgAOwnerToken}`)
+        .send({ organizationId: orgBOwnerOrgId });
+
+      // User does not belong to Org B -> 401 Unauthorized
+      expect(response.status).toBe(401);
+    });
+
+    it('8. Owner legitimate access: genuine Owner A accessing owner-only endpoints succeeds (200)', async () => {
+      const response = await request(BASE_URL)
+        .post('/organizations/join-code/regenerate')
+        .set('Authorization', `Bearer ${orgAOwnerToken}`)
+        .send();
+
+      expect(response.status).toBe(200);
+      const data = response.body.data || response.body;
+      expect(data.joinCode).toBeDefined();
+    });
+  });
 });
 
 function base64Url(value: string): string {
