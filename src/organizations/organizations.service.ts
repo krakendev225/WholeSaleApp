@@ -33,6 +33,23 @@ export class OrganizationsService {
     };
   }
 
+  async getMyOrganization(orgId: string) {
+    const org = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+      select: {
+        id: true,
+        name: true,
+        joinCode: true,
+      },
+    });
+
+    if (!org) {
+      throw new NotFoundException('Organization not found');
+    }
+
+    return org;
+  }
+
   /**
    * Owner-only endpoint to regenerate the join code and immediately invalidate the old code.
    */

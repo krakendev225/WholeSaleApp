@@ -25,6 +25,12 @@ export class OrganizationsController {
   }
 
   @Roles(OrgRole.owner)
+  @Get('me')
+  getMyOrganization(@CurrentUser('organizationId') orgId: string) {
+    return this.organizationsService.getMyOrganization(orgId);
+  }
+
+  @Roles(OrgRole.owner)
   @HttpCode(HttpStatus.OK)
   @Post('join-code/regenerate')
   regenerateJoinCode(@CurrentUser('organizationId') orgId: string) {
