@@ -116,4 +116,96 @@ export class OrganizationsService {
       },
     });
   }
+
+  async getMemberStats(orgId: string, membershipId: string) {
+    const salesman = await this.prisma.organizationMembership.findFirst({
+      where: {
+        id: membershipId,
+        organizationId: orgId,
+        role: OrgRole.salesman,
+      },
+    });
+
+    if (!salesman) {
+      throw new NotFoundException('Salesman not found');
+    }
+
+    const now = new Date();
+
+    const todayStart = new Date(now);
+    todayStart.setHours(0, 0, 0, 0);
+
+    const monthStart = new Date(now);
+    monthStart.setDate(1);
+    monthStart.setHours(0, 0, 0, 0);
+
+    const [
+      todaySalesResult,
+      monthlySalesResult,
+      todayCollectionsResult,
+      monthlyCollectionsResult,
+      activeOrdersCount,
+      assignedCustomerCount,
+    ] = await Promise.all([
+      this.prisma.order.aggregate({
+        where: {
+          organizationId: orgId,
+          salesmanId: membershipId,
+          createdAt: { gte: todayStart },
+          status: { not: 'cancelled' },
+        },
+        _sum: { totalAmount: true },
+      }),
+      this.prisma.order.aggregate({
+        where: {
+          organizationId: orgId,
+          salesmanId: membershipId,
+          createdAt: { gte: monthStart },
+          status: { not: 'cancelled' },
+        },
+        _sum: { totalAmount: true },
+      }),
+      this.prisma.payment.aggregate({
+        where: {
+          organizationId: orgId,
+          salesmanId: membershipId,
+          createdAt: { gte: todayStart },
+        },
+        _sum: { amount: true },
+      }),
+      this.prisma.payment.aggregate({
+        where: {
+          organizationId: orgId,
+          salesmanId: membershipId,
+          createdAt: { gte: monthStart },
+        },
+        _sum: { amount: true },
+      }),
+      this.prisma.order.count({
+        where: {
+          organizationId: orgId,
+          salesmanId: membershipId,
+          status: {
+            notIn: ['delivered', 'cancelled'],
+          },
+        },
+      }),
+      this.prisma.customer.count({
+        where: {
+          organizationId: orgId,
+          assignedSalesmanId: membershipId,
+        },
+      }),
+    ]);
+
+    return {
+      salesmanId: membershipId,
+      activeOrdersCount,
+      assignedCustomerCount,
+      todaySales: todaySalesResult._sum.totalAmount?.toNumber() ?? 0,
+      monthlySales: monthlySalesResult._sum.totalAmount?.toNumber() ?? 0,
+      todayCollections: todayCollectionsResult._sum.amount?.toNumber() ?? 0,
+      monthlyCollections: monthlyCollectionsResult._sum.amount?.toNumber() ?? 0,
+    };
+  }
 }

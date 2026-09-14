@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Query,
+  Param,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
@@ -34,6 +35,15 @@ export class OrganizationsController {
   @Get('members')
   getMembers(@CurrentUser('organizationId') orgId: string) {
     return this.organizationsService.getMembers(orgId);
+  }
+
+  @Roles(OrgRole.owner)
+  @Get('members/:membershipId/stats')
+  getMemberStats(
+    @CurrentUser('organizationId') orgId: string,
+    @Param('membershipId') membershipId: string,
+  ) {
+    return this.organizationsService.getMemberStats(orgId, membershipId);
   }
 
   @Roles(OrgRole.owner)
