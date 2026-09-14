@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ConflictException,
 } from '@nestjs/common';
+import { OrgRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { generateJoinCode } from '../common/utils/join-code.util';
 
@@ -87,5 +88,32 @@ export class OrganizationsService {
     return {
       joinCode: updated.joinCode,
     };
+  }
+
+  async getMembers(orgId: string) {
+    return this.prisma.organizationMembership.findMany({
+      where: {
+        organizationId: orgId,
+        role: OrgRole.salesman,
+      },
+      select: {
+        id: true,
+        userId: true,
+        role: true,
+        area: true,
+        monthlyTarget: true,
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            email: true,
+          },
+        },
+      },
+      orderBy: {
+        createdAt: 'asc',
+      },
+    });
   }
 }
