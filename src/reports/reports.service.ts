@@ -77,28 +77,48 @@ export class ReportsService {
   async getSalesTrends(orgId: string, days = 7) {
     return this.tenantPrisma.runInTenantContext(orgId, async (tx) => {
       const startDate = new Date();
-      startDate.setDate(startDate.getDate() - days);
+      startDate.setDate(startDate.getDate() - (days - 1));
       startDate.setHours(0, 0, 0, 0);
 
       const sales = await tx.$queryRaw<
-        Array<{ date: string; total: number; order_count: bigint }>
+        Array<{
+          date: string;
+          total: number;
+          order_count: bigint;
+        }>
       >`
-        SELECT 
-          TO_CHAR(created_at, 'YYYY-MM-DD') as date,
-          COALESCE(SUM(total_amount), 0)::float as total,
-          COUNT(*)::bigint as order_count
-        FROM orders
-        WHERE organization_id = ${orgId}::uuid
-          AND created_at >= ${startDate}
-          AND status != 'cancelled'
-        GROUP BY TO_CHAR(created_at, 'YYYY-MM-DD')
-        ORDER BY date ASC;
+        WITH date_series AS (
+          SELECT generate_series(
+            ${startDate}::date,
+            CURRENT_DATE,
+            INTERVAL '1 day'
+          )::date AS date
+        ),
+        daily_sales AS (
+          SELECT
+            created_at::date AS date,
+            COALESCE(SUM(total_amount), 0)::float AS total,
+            COUNT(*)::bigint AS order_count
+          FROM orders
+          WHERE organization_id = ${orgId}::uuid
+            AND created_at >= ${startDate}
+            AND status != 'cancelled'
+          GROUP BY created_at::date
+        )
+        SELECT
+          TO_CHAR(ds.date, 'YYYY-MM-DD') AS date,
+          COALESCE(daily.total, 0)::float AS total,
+          COALESCE(daily.order_count, 0)::bigint AS order_count
+        FROM date_series ds
+        LEFT JOIN daily_sales daily
+          ON daily.date = ds.date
+        ORDER BY ds.date ASC;
       `;
 
-      return sales.map((s) => ({
-        date: s.date,
-        total: s.total,
-        orderCount: Number(s.order_count),
+      return sales.map((item) => ({
+        date: item.date,
+        total: Number(item.total),
+        orderCount: Number(item.order_count),
       }));
     });
   }
