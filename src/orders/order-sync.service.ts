@@ -64,9 +64,9 @@ export class OrderSyncService {
 
       let totalAmount = new Prisma.Decimal(0);
       const itemsData = dto.items.map((item) => {
-        if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+        if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
           throw new BadRequestException(
-            `Quantity for product ${item.productId} must be a positive integer`,
+            `Quantity for product ${item.productId} must be greater than zero`,
           );
         }
         const prod = catalogProducts.find((p) => p.id === item.productId);

@@ -19,8 +19,8 @@ export class OrderItemInputDto {
   @IsNotEmpty()
   productId: string;
 
-  @IsInt()
-  @Min(1)
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
   @Type(() => Number)
   quantity: number;
 }
@@ -44,8 +44,8 @@ export class SyncOrderItemDto {
   @IsNotEmpty()
   productId: string;
 
-  @IsInt()
-  @Min(1)
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
   @Type(() => Number)
   quantity: number;
 }

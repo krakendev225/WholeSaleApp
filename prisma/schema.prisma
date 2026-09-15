@@ -43,6 +43,13 @@ enum MovementType {
   adjustment
 }
 
+enum ProductUnit {
+  piece
+  box
+  carton
+  kg
+}
+
 model Organization {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name      String
@@ -114,15 +121,16 @@ model OrganizationMembership {
 }
 
 model Product {
-  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String      @map("organization_id") @db.Uuid
   sku            String
   name           String
   category       String?
-  unitPrice      Decimal  @map("unit_price") @db.Decimal(12, 2)
-  stockQuantity  Int      @default(0) @map("stock_quantity")
-  reorderLevel   Int      @default(0) @map("reorder_level")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  unit           ProductUnit @default(piece)
+  unitPrice      Decimal     @map("unit_price") @db.Decimal(12, 2)
+  stockQuantity  Decimal     @default(0) @map("stock_quantity") @db.Decimal(12, 3)
+  reorderLevel   Decimal     @default(0) @map("reorder_level") @db.Decimal(12, 3)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz
 
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   orderItems   OrderItem[]
@@ -188,7 +196,7 @@ model OrderItem {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   orderId   String  @map("order_id") @db.Uuid
   productId String  @map("product_id") @db.Uuid
-  quantity  Int
+  quantity  Decimal @db.Decimal(12, 3)
   unitPrice Decimal @map("unit_price") @db.Decimal(12, 2)
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -226,7 +234,7 @@ model InventoryMovement {
   organizationId String       @map("organization_id") @db.Uuid
   productId      String       @map("product_id") @db.Uuid
   type           MovementType
-  quantityChange Int          @map("quantity_change")
+  quantityChange Decimal      @map("quantity_change") @db.Decimal(12, 3)
   relatedOrderId String?      @map("related_order_id") @db.Uuid
   notes          String?
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz

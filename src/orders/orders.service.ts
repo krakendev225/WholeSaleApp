@@ -272,12 +272,14 @@ export class OrdersService {
         // Atomic inventory decrement on delivery
         if (dto.status === OrderStatus.delivered) {
           for (const item of order.items) {
+            const quantity = new Prisma.Decimal(item.quantity);
+
             const affected = await tx.$executeRaw`
               UPDATE products
-              SET stock_quantity = stock_quantity - ${item.quantity}
+              SET stock_quantity = stock_quantity - ${quantity}
               WHERE id = ${item.productId}::uuid
                 AND organization_id = ${user.organizationId}::uuid
-                AND stock_quantity >= ${item.quantity};
+                AND stock_quantity >= ${quantity};
             `;
 
             if (affected !== 1) {
@@ -291,7 +293,7 @@ export class OrdersService {
                 organizationId: user.organizationId,
                 productId: item.productId,
                 type: MovementType.sale_deduction,
-                quantityChange: -item.quantity,
+                quantityChange: quantity.neg(),
                 relatedOrderId: order.id,
                 notes: `Delivered order ${order.id.slice(0, 8)}`,
               },

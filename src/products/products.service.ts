@@ -6,7 +6,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../prisma/tenant-prisma.service';
 import { CreateProductDto, AdjustStockDto } from './dto/product.dto';
-import { MovementType } from '@prisma/client';
+import { MovementType, ProductUnit } from '@prisma/client';
 
 @Injectable()
 export class ProductsService {
@@ -64,9 +64,10 @@ export class ProductsService {
           sku: dto.sku,
           name: dto.name,
           category: dto.category,
+          unit: dto.unit ?? ProductUnit.piece,
           unitPrice: new Prisma.Decimal(dto.unitPrice),
-          stockQuantity: dto.stockQuantity || 0,
-          reorderLevel: dto.reorderLevel || 0,
+          stockQuantity: new Prisma.Decimal(dto.stockQuantity ?? 0),
+          reorderLevel: new Prisma.Decimal(dto.reorderLevel ?? 0),
         },
       });
 
@@ -76,7 +77,7 @@ export class ProductsService {
             organizationId: orgId,
             productId: product.id,
             type: MovementType.restock,
-            quantityChange: dto.stockQuantity,
+            quantityChange: new Prisma.Decimal(dto.stockQuantity),
             notes: 'Initial stock intake on creation',
           },
         });
@@ -93,8 +94,9 @@ export class ProductsService {
         throw new NotFoundException('Product not found');
       }
 
-      const newStock = product.stockQuantity + dto.quantityChange;
-      if (newStock < 0) {
+      const quantityChange = new Prisma.Decimal(dto.quantityChange);
+      const newStock = product.stockQuantity.add(quantityChange);
+      if (newStock.lt(0)) {
         throw new ConflictException('Adjustment would reduce stock below zero');
       }
 
@@ -111,7 +113,7 @@ export class ProductsService {
             dto.quantityChange > 0
               ? MovementType.restock
               : MovementType.adjustment,
-          quantityChange: dto.quantityChange,
+          quantityChange: quantityChange,
           notes: dto.notes || 'Manual stock adjustment',
         },
       });
