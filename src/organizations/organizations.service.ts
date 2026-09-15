@@ -2,11 +2,14 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { OrgRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantPrismaService } from '../prisma/tenant-prisma.service';
 import { generateJoinCode } from '../common/utils/join-code.util';
+import { CurrentUserPayload } from '../common/decorators/current-user.decorator';
+import { AssignSalesmanShopsDto } from './dto/assign-salesman-shops.dto';
 
 @Injectable()
 export class OrganizationsService {
@@ -230,4 +233,124 @@ export class OrganizationsService {
       monthlyCollections: monthlyCollectionsResult._sum.amount?.toNumber() ?? 0,
     };
   }
+
+  async assignSalesmanShops(
+    user: CurrentUserPayload,
+    membershipId: string,
+    dto: AssignSalesmanShopsDto,
+  ) {
+    if (user.role !== 'owner') {
+      throw new ForbiddenException(
+        'Only organization owners can assign salesman shops',
+      );
+    }
+
+    return this.tenantPrisma.runInTenantContext(
+      user.organizationId,
+      async (tx) => {
+        const salesman = await tx.organizationMembership.findFirst({
+          where: {
+            id: membershipId,
+            organizationId: user.organizationId,
+            role: OrgRole.salesman,
+          },
+        });
+
+        if (!salesman) {
+          throw new NotFoundException('Salesman not found');
+        }
+
+        const customerIds = dto.customerIds;
+
+        if (customerIds.length > 0) {
+          const customers = await tx.customer.findMany({
+            where: {
+              organizationId: user.organizationId,
+              id: {
+                in: customerIds,
+              },
+            },
+            select: {
+              id: true,
+            },
+          });
+
+          const foundCustomerIds = new Set(
+            customers.map((customer) => customer.id),
+          );
+
+          const invalidCustomerIds = customerIds.filter(
+            (customerId) => !foundCustomerIds.has(customerId),
+          );
+
+          if (invalidCustomerIds.length > 0) {
+            throw new NotFoundException(
+              'One or more shops were not found in this organization',
+            );
+          }
+        }
+
+        // Remove shops that were previously assigned to this salesman
+        // but are no longer included in the submitted selection.
+        await tx.customer.updateMany({
+          where: {
+            organizationId: user.organizationId,
+            assignedSalesmanId: membershipId,
+            ...(customerIds.length > 0
+              ? {
+                  id: {
+                    notIn: customerIds,
+                  },
+                }
+              : {}),
+          },
+          data: {
+            assignedSalesmanId: null,
+          },
+        });
+
+        // Assign all selected shops to this salesman.
+        // If a selected shop belonged to another salesman,
+        // this safely transfers it.
+        if (customerIds.length > 0) {
+          await tx.customer.updateMany({
+            where: {
+              organizationId: user.organizationId,
+              id: {
+                in: customerIds,
+              },
+            },
+            data: {
+              assignedSalesmanId: membershipId,
+            },
+          });
+        }
+
+        const assignedCustomers = await tx.customer.findMany({
+          where: {
+            organizationId: user.organizationId,
+            assignedSalesmanId: membershipId,
+          },
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            address: true,
+            creditLimit: true,
+            outstandingBalance: true,
+          },
+          orderBy: {
+            name: 'asc',
+          },
+        });
+
+        return {
+          salesmanId: membershipId,
+          assignedCustomerCount: assignedCustomers.length,
+          customers: assignedCustomers,
+        };
+      },
+    );
+  }
 }
+

@@ -2,6 +2,8 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
+  Body,
   Query,
   Param,
   HttpCode,
@@ -11,8 +13,9 @@ import { Throttle } from '@nestjs/throttler';
 import { OrganizationsService } from './organizations.service';
 import { Public } from '../common/decorators/public.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
-import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { CurrentUser, CurrentUserPayload } from '../common/decorators/current-user.decorator';
 import { OrgRole } from '@prisma/client';
+import { AssignSalesmanShopsDto } from './dto/assign-salesman-shops.dto';
 
 @Controller('organizations')
 export class OrganizationsController {
@@ -47,9 +50,24 @@ export class OrganizationsController {
   }
 
   @Roles(OrgRole.owner)
+  @Patch('members/:membershipId/shops')
+  assignSalesmanShops(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('membershipId') membershipId: string,
+    @Body() dto: AssignSalesmanShopsDto,
+  ) {
+    return this.organizationsService.assignSalesmanShops(
+      user,
+      membershipId,
+      dto,
+    );
+  }
+
+  @Roles(OrgRole.owner)
   @HttpCode(HttpStatus.OK)
   @Post('join-code/regenerate')
   regenerateJoinCode(@CurrentUser('organizationId') orgId: string) {
     return this.organizationsService.regenerateJoinCode(orgId);
   }
 }
+
