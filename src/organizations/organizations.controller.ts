@@ -17,6 +17,7 @@ import { CurrentUser, CurrentUserPayload } from '../common/decorators/current-us
 import { OrgRole } from '@prisma/client';
 import { AssignSalesmanShopsDto } from './dto/assign-salesman-shops.dto';
 import { UpdateSalesmanTargetDto } from './dto/update-salesman-target.dto';
+import { UpdateSalesmanAreaDto } from './dto/update-salesman-area.dto';
 
 @Controller('organizations')
 export class OrganizationsController {
@@ -75,6 +76,20 @@ export class OrganizationsController {
       user,
       membershipId,
       dto.monthlyTarget,
+    );
+  }
+
+  @Roles(OrgRole.owner)
+  @Patch('members/:membershipId/area')
+  updateSalesmanArea(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('membershipId') membershipId: string,
+    @Body() dto: UpdateSalesmanAreaDto,
+  ) {
+    return this.organizationsService.updateSalesmanArea(
+      user,
+      membershipId,
+      dto.area,
     );
   }
 
