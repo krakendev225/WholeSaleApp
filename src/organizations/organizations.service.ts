@@ -5,11 +5,15 @@ import {
 } from '@nestjs/common';
 import { OrgRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { TenantPrismaService } from '../prisma/tenant-prisma.service';
 import { generateJoinCode } from '../common/utils/join-code.util';
 
 @Injectable()
 export class OrganizationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly tenantPrisma: TenantPrismaService,
+  ) {}
 
   /**
    * Public endpoint to verify an organization name by joinCode before completing salesman registration.
@@ -146,57 +150,75 @@ export class OrganizationsService {
       monthlyCollectionsResult,
       activeOrdersCount,
       assignedCustomerCount,
-    ] = await Promise.all([
-      this.prisma.order.aggregate({
-        where: {
-          organizationId: orgId,
-          salesmanId: membershipId,
-          createdAt: { gte: todayStart },
-          status: { not: 'cancelled' },
-        },
-        _sum: { totalAmount: true },
-      }),
-      this.prisma.order.aggregate({
-        where: {
-          organizationId: orgId,
-          salesmanId: membershipId,
-          createdAt: { gte: monthStart },
-          status: { not: 'cancelled' },
-        },
-        _sum: { totalAmount: true },
-      }),
-      this.prisma.payment.aggregate({
-        where: {
-          organizationId: orgId,
-          salesmanId: membershipId,
-          createdAt: { gte: todayStart },
-        },
-        _sum: { amount: true },
-      }),
-      this.prisma.payment.aggregate({
-        where: {
-          organizationId: orgId,
-          salesmanId: membershipId,
-          createdAt: { gte: monthStart },
-        },
-        _sum: { amount: true },
-      }),
-      this.prisma.order.count({
-        where: {
-          organizationId: orgId,
-          salesmanId: membershipId,
-          status: {
-            notIn: ['delivered', 'cancelled'],
-          },
-        },
-      }),
-      this.prisma.customer.count({
-        where: {
-          organizationId: orgId,
-          assignedSalesmanId: membershipId,
-        },
-      }),
-    ]);
+    ] = await this.tenantPrisma.runInTenantContext(
+      orgId,
+      async (tx) => {
+        return Promise.all([
+          tx.order.aggregate({
+            where: {
+              organizationId: orgId,
+              salesmanId: membershipId,
+              createdAt: { gte: todayStart },
+              status: { not: 'cancelled' },
+            },
+            _sum: {
+              totalAmount: true,
+            },
+          }),
+
+          tx.order.aggregate({
+            where: {
+              organizationId: orgId,
+              salesmanId: membershipId,
+              createdAt: { gte: monthStart },
+              status: { not: 'cancelled' },
+            },
+            _sum: {
+              totalAmount: true,
+            },
+          }),
+
+          tx.payment.aggregate({
+            where: {
+              organizationId: orgId,
+              salesmanId: membershipId,
+              createdAt: { gte: todayStart },
+            },
+            _sum: {
+              amount: true,
+            },
+          }),
+
+          tx.payment.aggregate({
+            where: {
+              organizationId: orgId,
+              salesmanId: membershipId,
+              createdAt: { gte: monthStart },
+            },
+            _sum: {
+              amount: true,
+            },
+          }),
+
+          tx.order.count({
+            where: {
+              organizationId: orgId,
+              salesmanId: membershipId,
+              status: {
+                notIn: ['delivered', 'cancelled'],
+              },
+            },
+          }),
+
+          tx.customer.count({
+            where: {
+              organizationId: orgId,
+              assignedSalesmanId: membershipId,
+            },
+          }),
+        ]);
+      },
+    );
 
     return {
       salesmanId: membershipId,
