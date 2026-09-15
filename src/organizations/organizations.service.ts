@@ -352,5 +352,68 @@ export class OrganizationsService {
       },
     );
   }
+
+  async updateSalesmanTarget(
+    user: CurrentUserPayload,
+    membershipId: string,
+    monthlyTarget: number,
+  ) {
+    if (user.role !== 'owner') {
+      throw new ForbiddenException(
+        'Only organization owners can update salesman targets',
+      );
+    }
+
+    return this.tenantPrisma.runInTenantContext(
+      user.organizationId,
+      async (tx) => {
+        const membership = await tx.organizationMembership.findFirst({
+          where: {
+            id: membershipId,
+            organizationId: user.organizationId,
+            role: OrgRole.salesman,
+          },
+          select: {
+            id: true,
+            monthlyTarget: true,
+            user: {
+              select: {
+                fullName: true,
+              },
+            },
+          },
+        });
+
+        if (!membership) {
+          throw new NotFoundException('Salesman not found');
+        }
+
+        const updated = await tx.organizationMembership.update({
+          where: {
+            id: membership.id,
+          },
+          data: {
+            monthlyTarget,
+          },
+          select: {
+            id: true,
+            monthlyTarget: true,
+            user: {
+              select: {
+                fullName: true,
+              },
+            },
+          },
+        });
+
+        return {
+          salesmanId: updated.id,
+          salesmanName: updated.user.fullName,
+          monthlyTarget: Number(updated.monthlyTarget ?? 0),
+        };
+      },
+    );
+  }
 }
+
 

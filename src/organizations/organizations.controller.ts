@@ -16,6 +16,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser, CurrentUserPayload } from '../common/decorators/current-user.decorator';
 import { OrgRole } from '@prisma/client';
 import { AssignSalesmanShopsDto } from './dto/assign-salesman-shops.dto';
+import { UpdateSalesmanTargetDto } from './dto/update-salesman-target.dto';
 
 @Controller('organizations')
 export class OrganizationsController {
@@ -64,10 +65,25 @@ export class OrganizationsController {
   }
 
   @Roles(OrgRole.owner)
+  @Patch('members/:membershipId/target')
+  updateSalesmanTarget(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('membershipId') membershipId: string,
+    @Body() dto: UpdateSalesmanTargetDto,
+  ) {
+    return this.organizationsService.updateSalesmanTarget(
+      user,
+      membershipId,
+      dto.monthlyTarget,
+    );
+  }
+
+  @Roles(OrgRole.owner)
   @HttpCode(HttpStatus.OK)
   @Post('join-code/regenerate')
   regenerateJoinCode(@CurrentUser('organizationId') orgId: string) {
     return this.organizationsService.regenerateJoinCode(orgId);
   }
 }
+
 
