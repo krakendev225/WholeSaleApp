@@ -2,9 +2,10 @@ import {
   Injectable,
   BadRequestException,
 } from '@nestjs/common';
-import { Prisma, PaymentType, SyncStatus, LedgerEntryType } from '@prisma/client';
+import { Prisma, PaymentType, SyncStatus, LedgerEntryType, ProductUnit } from '@prisma/client';
 import { TenantPrismaService } from '../prisma/tenant-prisma.service';
 import { SyncOrderDto, SyncOrdersBatchDto } from './dto/order.dto';
+import { validateQuantityForUnit } from '../common/utils/quantity-validator.util';
 
 @Injectable()
 export class OrderSyncService {
@@ -69,12 +70,26 @@ export class OrderSyncService {
             `Quantity for product ${item.productId} must be greater than zero`,
           );
         }
+
         const prod = catalogProducts.find((p) => p.id === item.productId);
+
         if (!prod) {
-          throw new BadRequestException(`Product ${item.productId} not found`);
+          throw new BadRequestException(
+            `Product ${item.productId} not found`,
+          );
         }
-        const lineTotal = prod.unitPrice.mul(item.quantity);
+
+        const quantity = new Prisma.Decimal(item.quantity);
+
+        validateQuantityForUnit(
+          prod.unit,
+          quantity,
+          `Quantity for ${prod.name}`,
+        );
+
+        const lineTotal = prod.unitPrice.mul(quantity);
         totalAmount = totalAmount.add(lineTotal);
+
         return {
           productId: prod.id,
           quantity: item.quantity,

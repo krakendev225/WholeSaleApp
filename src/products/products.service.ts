@@ -1,5 +1,6 @@
 import {
   Injectable,
+  BadRequestException,
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
@@ -7,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../prisma/tenant-prisma.service';
 import { CreateProductDto, AdjustStockDto } from './dto/product.dto';
 import { MovementType, ProductUnit } from '@prisma/client';
+import { validateQuantityForUnit } from '../common/utils/quantity-validator.util';
 
 @Injectable()
 export class ProductsService {
@@ -58,16 +60,38 @@ export class ProductsService {
         throw new ConflictException(`Product with SKU ${dto.sku} already exists`);
       }
 
+      const unit = dto.unit ?? ProductUnit.piece;
+
+      const stockQuantity = new Prisma.Decimal(
+        dto.stockQuantity ?? 0,
+      );
+
+      const reorderLevel = new Prisma.Decimal(
+        dto.reorderLevel ?? 0,
+      );
+
+      validateQuantityForUnit(
+        unit,
+        stockQuantity,
+        'Stock quantity',
+      );
+
+      validateQuantityForUnit(
+        unit,
+        reorderLevel,
+        'Reorder level',
+      );
+
       const product = await tx.product.create({
         data: {
           organizationId: orgId,
           sku: dto.sku,
           name: dto.name,
           category: dto.category,
-          unit: dto.unit ?? ProductUnit.piece,
+          unit,
           unitPrice: new Prisma.Decimal(dto.unitPrice),
-          stockQuantity: new Prisma.Decimal(dto.stockQuantity ?? 0),
-          reorderLevel: new Prisma.Decimal(dto.reorderLevel ?? 0),
+          stockQuantity,
+          reorderLevel,
         },
       });
 
@@ -77,7 +101,7 @@ export class ProductsService {
             organizationId: orgId,
             productId: product.id,
             type: MovementType.restock,
-            quantityChange: new Prisma.Decimal(dto.stockQuantity),
+            quantityChange: stockQuantity,
             notes: 'Initial stock intake on creation',
           },
         });
@@ -95,9 +119,18 @@ export class ProductsService {
       }
 
       const quantityChange = new Prisma.Decimal(dto.quantityChange);
+
+      validateQuantityForUnit(
+        product.unit,
+        quantityChange.abs(),
+        'Quantity change',
+      );
+
       const newStock = product.stockQuantity.add(quantityChange);
       if (newStock.lt(0)) {
-        throw new ConflictException('Adjustment would reduce stock below zero');
+        throw new ConflictException(
+          `Insufficient stock. Current stock: ${product.stockQuantity}`,
+        );
       }
 
       const updated = await tx.product.update({

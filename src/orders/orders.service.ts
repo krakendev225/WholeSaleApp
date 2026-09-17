@@ -12,10 +12,12 @@ import {
   MovementType,
   LedgerEntryType,
   SyncStatus,
+  ProductUnit,
 } from '@prisma/client';
 import { TenantPrismaService } from '../prisma/tenant-prisma.service';
 import { CreateOrderDto, UpdateOrderStatusDto } from './dto/order.dto';
 import { CurrentUserPayload } from '../common/decorators/current-user.decorator';
+import { validateQuantityForUnit } from '../common/utils/quantity-validator.util';
 
 @Injectable()
 export class OrdersService {
@@ -119,6 +121,13 @@ export class OrdersService {
           if (!prod) {
             throw new BadRequestException(`Product ${item.productId} not found`);
           }
+
+          validateQuantityForUnit(
+            prod.unit,
+            new Prisma.Decimal(item.quantity),
+            `Quantity for ${prod.name}`,
+          );
+
           const lineTotal = prod.unitPrice.mul(item.quantity);
           totalAmount = totalAmount.add(lineTotal);
           return {
